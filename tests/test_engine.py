@@ -1,8 +1,7 @@
-import asyncio
 import time
 import unittest
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from kairos import margin
 from kairos.domain import SafetyError, dec
@@ -79,17 +78,6 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.store.get(keys[0])["date"], "2026-09-23")
             self.assertEqual(self.store.get(keys[1])["date"], "2026-09-22")
 
-    async def test_buy_planning_values_once_and_submission_still_rechecks(self):
-        self.engine.running = True
-        await htf_baseline(self.engine, self.kraken.candles)
-        self.engine.valuation = AsyncMock(wraps=self.engine.valuation)
-        await self.engine.directional(BTC)
-        self.assertEqual(
-            self.engine.valuation.await_count, 3
-        )  # Protection, entry planning, submission.
-        self.assertEqual(self.store.orders()[-1]["status"], "closed")
-        self.kraken.add.assert_not_awaited()
-
     async def test_htf_evaluates_each_completed_candle_once(self):
         for row in self.kraken.candles.return_value:
             row[4] = "10000"
@@ -113,41 +101,6 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                 await self.engine.tick()
                 self.assertEqual(sum(k == "decision" for k, _ in self.events), 2)
 
-    async def test_stop_during_inference_prevents_later_order(self):
-        await self.engine.configure({**self.engine.settings, "strategy": "maker"})
-        entered, release = asyncio.Event(), asyncio.Event()
-
-        async def delayed_decision(state):
-            entered.set()
-            await release.wait()
-            return self.jev.decide.return_value
-
-        self.jev.decide.side_effect = delayed_decision
-        await self.engine.start()
-        tick = asyncio.create_task(self.engine.tick())
-        await entered.wait()
-        stop = asyncio.create_task(self.engine.stop())
-        await asyncio.sleep(0)
-        self.assertFalse(self.engine.running)
-        release.set()
-        await tick
-        await stop
-        self.assertEqual(self.engine.orders(), [])
-        self.kraken.add.assert_not_awaited()
-
-    async def test_high_confidence_hold_keeps_cash_without_creating_a_position(self):
-        await self.engine.configure({**self.engine.settings, "strategy": "maker"})
-        self.jev.decide.return_value.update(action="hold", confidence=0.99)
-        cash = self.engine.balance(BTC.quote)
-        await self.engine.start()
-        await self.engine.tick()
-        self.assertTrue(self.engine.running)
-        self.assertEqual(self.engine.balance(BTC.quote), cash)
-        self.assertEqual(self.engine.balance(BTC.base), 0)
-        self.assertEqual(self.engine.orders(), [])
-        self.assertEqual(self.engine.latest_decision["action"], "hold")
-        self.kraken.add.assert_not_awaited()
-
     async def test_htf_cost_filter_blocks_even_a_confident_buy(self):
         rows = self.kraken.candles.return_value
         for row in rows:
@@ -162,22 +115,6 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("momentum/cost screen", self.engine.latest_decision["reason"])
         self.jev.decide.assert_not_awaited()
         self.kraken.add.assert_not_awaited()
-
-    async def test_low_confidence_abstains(self):
-        await self.engine.configure({**self.engine.settings, "strategy": "maker"})
-        self.jev.decide.return_value["confidence"] = 0.1
-        await self.engine.start()
-        await self.engine.tick()
-        self.assertEqual(self.engine.orders(), [])
-
-    async def test_model_failure_stops_without_trade(self):
-        await self.engine.configure({**self.engine.settings, "strategy": "maker"})
-        self.jev.decide.side_effect = SafetyError("Model timeout")
-        await self.engine.start()
-        await self.engine.tick()
-        self.assertFalse(self.engine.running)
-        self.assertEqual(self.engine.orders(), [])
-        self.assertIn("timeout", self.engine.last_error)
 
     async def test_paper_partial_fill_accounting_is_idempotent(self):
         order = await self.buy(maker=True)
@@ -412,33 +349,6 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.kraken.book.side_effect = snapshots
         self.kraken.marks.side_effect = lambda pairs: {p.id: snapshots(p).bids[0][0] for p in pairs}
         await self.engine.start()
-
-    async def test_complete_arbitrage_cycle_reuses_proceeds(self):
-        await self.prepare_arbitrage()
-        await self.engine.tick()
-        self.assertTrue(self.engine.running, self.engine.last_error)
-        self.assertEqual(len(self.engine.orders()), 3)
-        self.assertGreater(self.engine.balance("ZUSD"), dec(1000))
-        self.assertFalse(self.engine.recovery_required)
-        self.assertIsNone(self.store.get("cycle"))
-        self.kraken.add.assert_not_awaited()
-
-    async def test_partial_arbitrage_leg_stops_before_third_leg(self):
-        await self.prepare_arbitrage()
-        original_place = self.engine.place
-
-        async def partial_place(pair, side, volume, price, snapshot, maker=False):
-            if pair.id == CROSS.id:
-                snapshot.bids[0][1] = volume / 2
-            return await original_place(pair, side, volume, price, snapshot, maker)
-
-        self.engine.place = partial_place
-        await self.engine.tick()
-        self.assertFalse(self.engine.running)
-        self.assertEqual(len(self.engine.orders()), 2)
-        self.assertIn("partially filled", self.engine.last_error)
-        self.assertTrue(self.engine.recovery_required)
-        self.assertIsNotNone(self.store.get("cycle"))
 
     async def test_compounding_scales_both_limits_with_equity(self):
         await self.engine.configure(

@@ -30,7 +30,12 @@ class InitialFundingTests(unittest.IsolatedAsyncioTestCase):
         self.engine = AlpacaEngine(self.store, self.broker.client, fake_jev(), lambda *_: None)
         await self.engine.initialize()
         await self.engine.configure(
-            {**self.engine.settings, "strategy": "dca", "dca_amount": "10", "dca_count": 1}
+            {
+                **self.engine.settings,
+                "strategy": "twap",
+                "twap_quantity": "0.2",
+                "twap_limit": "101",
+            }
         )
 
     async def asyncTearDown(self):

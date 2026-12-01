@@ -1,11 +1,10 @@
 import time
 import unittest
-from types import SimpleNamespace
 
 from kairos import margin
 from kairos.domain import SafetyError, dec
 from kairos.settings import DEFAULTS, validate_settings
-from kairos.strategies import limit_price, plan_cycle, round_trip_cost_bps, trend_state, triangle
+from kairos.strategies import limit_price, round_trip_cost_bps, trend_state, triangle
 from tests.helpers import BTC, CROSS, ETH, book
 
 
@@ -89,44 +88,6 @@ class DomainTests(unittest.TestCase):
             self.assertEqual(route[-1].target, "ZUSD")
             for left, right in zip(route, route[1:], strict=False):
                 self.assertEqual(left.target, right.source)
-
-    def test_intermediate_market_fees_can_eliminate_apparent_arbitrage(self):
-        pairs = {p.id: p for p in (BTC, ETH, CROSS)}
-        route = triangle(ETH, pairs)[0]
-        books = {
-            ETH.id: book(ETH, "999", "1000"),
-            BTC.id: book(BTC, "10000", "10001"),
-            CROSS.id: book(CROSS, "0.101", "0.102"),
-        }
-        settings = {**DEFAULTS, "slippage_bps": "0"}
-        self.assertGreater(
-            dec(
-                plan_cycle(
-                    route, books, dec(25), settings, SimpleNamespace(reserve=lambda _: dec(0))
-                )["edge_bps"]
-            ),
-            0,
-        )
-        self.assertLess(
-            dec(
-                plan_cycle(
-                    route,
-                    books,
-                    dec(25),
-                    settings,
-                    SimpleNamespace(
-                        reserve=lambda pair: dec(200) if pair.id == CROSS.id else dec(0)
-                    ),
-                )["edge_bps"]
-            ),
-            0,
-        )
-
-    def test_shallow_arbitrage_rejected(self):
-        route = triangle(ETH, {p.id: p for p in (BTC, ETH, CROSS)})[0]
-        books = {p.id: book(p, "999", "1000", "0.000001") for p in (BTC, ETH, CROSS)}
-        with self.assertRaises(SafetyError):
-            plan_cycle(route, books, dec(25), DEFAULTS, SimpleNamespace(reserve=lambda _: dec(40)))
 
     def test_one_minute_entry_requires_positive_move_strictly_above_round_trip_cost(self):
         settings = {**DEFAULTS, "candle_minutes": 1, "slippage_bps": "10"}

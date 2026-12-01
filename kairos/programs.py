@@ -1,10 +1,11 @@
-"""Persisted deterministic programs; product-specific guards stay in Engine.place."""
+"""Finite TWAP execution and read-only summaries of older scheduled programs."""
 
 import time
 import uuid
 
 from kairos.domain import BPS, TERMINAL, ZERO, SafetyError, dec, floor
 from kairos.settings import SCHEDULED_STRATEGIES as STRATEGIES
+from kairos.settings import require_new_run
 from kairos.strategies import limit_price
 
 FIELDS = {
@@ -189,7 +190,8 @@ def prepare(engine):
     if engine.settings["strategy"] not in STRATEGIES:
         return
     settings = engine.settings
-    pairs = validate_markets(settings, engine.resolve)
+    require_new_run(settings["strategy"])
+    pair = validate_markets(settings, engine.resolve)[0]
     program = engine.store.get(key(engine))
     if program:
         if program["config"] != configuration(settings):
@@ -199,14 +201,10 @@ def prepare(engine):
                 "Strategy run is complete; explicitly create a new run to trade again"
             )
         return
-    fee = engine.fees.reserve(pairs[0]) / BPS
+    fee = engine.fees.reserve(pair) / BPS
     if settings["product"] == "futures":
-        engine.futures.prepare_program(pairs[0])
-    elif settings["strategy"] == "dca":
-        if engine.balance(settings["quote"]) < dec(settings["dca_amount"]) * settings["dca_count"]:
-            raise SafetyError("Pre-fund the entire DCA run in the bot's allocated quote balance")
-    elif settings["strategy"] == "twap":
-        pair = pairs[0]
+        engine.futures.prepare_program(pair)
+    else:
         quantity = dec(settings["twap_quantity"])
         asset, needed = (
             (pair.quote, quantity * dec(settings["twap_limit"]) * (1 + fee))
@@ -260,6 +258,8 @@ def finish(engine, program):
 
 async def run(engine):
     settings = engine.settings
+    if settings["strategy"] != "twap":
+        raise SafetyError("Only TWAP schedules can execute; old programs remain readable")
     program = engine.store.get(key(engine))
     if not program or program["config"] != configuration(settings):
         raise SafetyError("Start or rearm this strategy run before execution")
@@ -269,19 +269,8 @@ async def run(engine):
     now = time.time()
     if now < program["next_at"]:
         return
-    if settings["strategy"] == "rebalance":
-        # Persist the cooldown before any data request; a crash cannot repeat this check.
-        program["next_slot"] += 1
-        program["next_at"] = now + settings["rebalance_cooldown_seconds"]
-        engine.store.put(key(engine), program)
-        await rebalance(engine, program)
-        return
-    count = settings["dca_count"] if settings["strategy"] == "dca" else settings["twap_slices"]
-    period = (
-        settings["dca_period_seconds"]
-        if settings["strategy"] == "dca"
-        else settings["twap_duration_seconds"] / count
-    )
+    count = settings["twap_slices"]
+    period = settings["twap_duration_seconds"] / count
     slot = int((now - program["started"]) / period)
     if slot >= count:
         program["skipped_slots"] += count - program["next_slot"]
@@ -304,11 +293,7 @@ async def scheduled_order(engine, program, slot):
     settings = engine.settings
     pair = engine.resolve(settings["pair"])
     derivative = settings["product"] == "futures"
-    side = (
-        (settings["futures_dca_side"] if derivative else "buy")
-        if settings["strategy"] == "dca"
-        else settings["twap_side"]
-    )
+    side = settings["twap_side"]
     client = engine.futures.client if derivative else engine.kraken
     book = await client.book(pair)
     book.fresh(settings["stale_seconds"])
@@ -325,7 +310,7 @@ async def scheduled_order(engine, program, slot):
         book,
         side,
         settings["slippage_bps"],
-        parent=dec(settings["twap_limit"]) if settings["strategy"] == "twap" else None,
+        parent=dec(settings["twap_limit"]),
     )
     if (side == "buy" and price < book.asks[0][0]) or (side == "sell" and price > book.bids[0][0]):
         report(
@@ -339,29 +324,22 @@ async def scheduled_order(engine, program, slot):
         return
     fee = engine.fees.reserve(pair) / BPS
     children = orders(engine, program)
-    if settings["strategy"] == "dca":
-        spent = sum((fill_cost(order) for order in children), ZERO)
-        budget = min(
-            dec(settings["dca_amount"]), dec(settings["dca_amount"]) * settings["dca_count"] - spent
-        )
-        volume = floor(max(ZERO, budget) / (price * (1 + fee)), pair.lot)
-    else:
-        quantity = dec(settings["twap_quantity"])
-        per_slice = floor(quantity / settings["twap_slices"], pair.lot)
-        desired = (
-            per_slice
-            if slot < settings["twap_slices"] - 1
-            else quantity - per_slice * (settings["twap_slices"] - 1)
-        )
-        remaining = quantity - sum((dec(order["filled"]) for order in children), ZERO)
-        volume = floor(max(ZERO, min(desired, remaining)), pair.lot)
+    quantity = dec(settings["twap_quantity"])
+    per_slice = floor(quantity / settings["twap_slices"], pair.lot)
+    desired = (
+        per_slice
+        if slot < settings["twap_slices"] - 1
+        else quantity - per_slice * (settings["twap_slices"] - 1)
+    )
+    remaining = quantity - sum((dec(order["filled"]) for order in children), ZERO)
+    volume = floor(max(ZERO, min(desired, remaining)), pair.lot)
     _, exposure = await engine.valuation(enforce=True)
     order_cap, exposure_cap = engine.limits()
     notional = volume * price
     if derivative:
-        if settings["strategy"] == "twap" and sum(
-            (dec(o["cost"]) for o in children), ZERO
-        ) + notional > dec(settings["futures_parent_notional"]):
+        if sum((dec(o["cost"]) for o in children), ZERO) + notional > dec(
+            settings["futures_parent_notional"]
+        ):
             report(
                 engine,
                 program,
@@ -400,11 +378,8 @@ async def scheduled_order(engine, program, slot):
         book,
         program={"id": program["id"], "slot": slot, "deadline": program["next_at"]},
     )
-    if (
-        derivative
-        and settings["strategy"] == "twap"
-        and sum((dec(o["cost"]) for o in orders(engine, program)), ZERO)
-        > dec(settings["futures_parent_notional"])
+    if derivative and sum((dec(o["cost"]) for o in orders(engine, program)), ZERO) > dec(
+        settings["futures_parent_notional"]
     ):
         raise SafetyError(
             "Futures fill notional exceeded parent cap after price improvement; inspect position"
@@ -413,94 +388,4 @@ async def scheduled_order(engine, program, slot):
         engine,
         program,
         f"Slot {slot + 1}: {side} {order['filled']} {pair.symbol}; {order['status']}. No catch-up of missed or unfilled slices.",
-    )
-
-
-async def rebalance(engine, program):
-    settings = engine.settings
-    basket = targets(settings, engine.resolve)
-    books = {}
-    for identifier, (pair, _) in basket.items():
-        if pair:
-            books[identifier] = await engine.kraken.book(pair)
-    for book in books.values():
-        book.fresh(settings["stale_seconds"])
-        if book.spread_bps > dec(settings["max_spread_bps"]):
-            report(engine, program, "Rebalance skipped: a basket spread exceeds maximum")
-            return
-    values = {
-        identifier: engine.balance(pair.base) * books[identifier].mid
-        if pair
-        else engine.balance(settings["quote"])
-        for identifier, (pair, _) in basket.items()
-    }
-    equity = sum(values.values())
-    if equity <= 0:
-        report(engine, program, "Rebalance skipped: no allocated basket funds")
-        return
-    if all(
-        abs(values[identifier] / equity * 100 - weight) <= dec(settings["rebalance_band_pct"])
-        for identifier, (_, weight) in basket.items()
-    ):
-        report(engine, program, "Basket is inside the drift band; no trade")
-        return
-    day_start = int(time.time() // 86400) * 86400
-    # Across run IDs: rearming or editing a basket cannot erase today's turnover.
-    turnover = sum(
-        (
-            fill_cost(order)
-            for order in engine.orders(engine.mode)
-            if order["strategy"] == "rebalance" and order["created"] >= day_start
-        ),
-        ZERO,
-    )
-    allowance = max(ZERO, dec(settings["rebalance_daily_turnover"]) - turnover)
-    _, exposure = await engine.valuation(enforce=True)
-    order_cap, exposure_cap = engine.limits()
-    deltas = [
-        (identifier, values[identifier] - equity * weight / 100)
-        for identifier, (pair, weight) in basket.items()
-        if pair
-    ]
-    # Sell excess holdings before buying deficits. At most one settled order per cooldown.
-    for identifier, delta in sorted(deltas, key=lambda item: (item[1] <= 0, -abs(item[1]))):
-        if delta == 0:
-            continue
-        pair, _ = basket[identifier]
-        book = books[identifier]
-        fee = engine.fees.reserve(pair) / BPS
-        side = "sell" if delta > 0 else "buy"
-        price = limit_price(book, side, settings["slippage_bps"])
-        budget = min(abs(delta), order_cap, allowance / (1 + fee))
-        if side == "buy":
-            budget = min(
-                budget, engine.balance(pair.quote) / (1 + fee), max(ZERO, exposure_cap - exposure)
-            )
-        volume = floor(max(ZERO, budget) / price, pair.lot)
-        if side == "sell":
-            volume = min(volume, floor(engine.balance(pair.base), pair.lot))
-        if volume < pair.minimum or volume * price < max(
-            pair.cost_minimum, dec(settings["rebalance_min_trade"])
-        ):
-            continue
-        order = await engine.place(
-            pair,
-            side,
-            volume,
-            price,
-            book,
-            program={
-                "id": program["id"],
-                "slot": program["next_slot"] - 1,
-                "deadline": program["next_at"],
-            },
-        )
-        report(
-            engine,
-            program,
-            f"Rebalance {side}: {order['filled']} {pair.symbol}; {order['status']}. Revalue confirmed fills at the next check.",
-        )
-        return
-    report(
-        engine, program, "Rebalance skipped: funds, minimum trade, exposure or daily turnover limit"
     )

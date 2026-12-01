@@ -2,9 +2,10 @@
 
 import uuid
 
-from kairos import htf, meta_strategy, programs, scalping
+from kairos import meta_strategy
 from kairos.domain import BPS, ZERO, SafetyError, dec
 from kairos.okx_engine import fingerprint
+from kairos.settings import require_new_run
 
 
 def markets(e):
@@ -17,26 +18,12 @@ def markets(e):
     return pairs
 
 
-def prepare_position(e):
-    """Quarantine pre-existing bot dust; never adopt it into a new signal lineage."""
-    strategy = e.settings["strategy"]
-    if strategy in meta_strategy.FAMILIES:
-        meta_strategy.arm(e)
-        return
-    if strategy not in {"htf", "scalp"}:
-        return
-    module = htf if strategy == "htf" else scalping
-    state = module.snapshot(e)
-    if "excluded_inventory" not in state:
-        if state.get("position") or state.get("entry_attempt"):
-            raise SafetyError(
-                "Existing strategy ownership needs investigation before demo authorization"
-            )
-        state["excluded_inventory"] = str(e.balance(e.resolve(e.settings["pair"]).base))
-        e.store.put(module.key(e), state)
-    module.prepare(e)
-    if strategy == "htf":
-        htf.arm(e)
+def require_fibonacci(strategy):
+    require_new_run(strategy)
+    if strategy != "fib-meta":
+        raise SafetyError(
+            "Only Fibonacci Meta admits new Demo strategy runs; save Fibonacci or use the separate TWAP preview"
+        )
 
 
 async def preview(e, values):
@@ -61,8 +48,9 @@ async def preview(e, values):
     async with e.lock:
         idle(e)
         generation = e.stop_generation
+        require_fibonacci(e.settings["strategy"])
         e.validate_capabilities(e.settings)
-        if e.settings["strategy"] == "fib-meta" and not meta_strategy.snapshot(e)["position"]:
+        if not meta_strategy.snapshot(e)["position"]:
             meta_strategy.require_percentages(e)
         if values.get("pair", e.settings["pair"]) != e.settings["pair"]:
             raise SafetyError(
@@ -71,8 +59,6 @@ async def preview(e, values):
         await e.client.catalog()
         pair = e.resolve(e.settings["pair"])
         selected = markets(e)
-        if pair.id not in {p.id for p in selected}:
-            raise SafetyError("Include the primary market in the saved rebalance basket")
         if e.store.get("cycle"):
             raise SafetyError(
                 "An incomplete arbitrage cycle remains; inspect its original legs and holdings before another run"
@@ -87,9 +73,7 @@ async def preview(e, values):
         proof = await e.probe()
         if binding:
             await e.settle()
-        legacy_dust = (
-            meta_strategy.ownership(e) if e.settings["strategy"] in meta_strategy.FAMILIES else None
-        )
+        legacy_dust = meta_strategy.ownership(e)
         if not proof["config"]["can_trade"] or proof["config"]["fee_type"] not in {"0", "1"}:
             raise SafetyError("Demo strategy requires Trade permission and native fee policy")
         clock = await e.client.request("GET", "/api/v5/public/time")
@@ -127,41 +111,6 @@ async def preview(e, values):
             raise SafetyError(
                 "Demo strategy starting-currency budget exceeds allocation/exposure bounds"
             )
-        strategy = e.settings["strategy"]
-        if strategy == "arbitrage" and count < 3:
-            raise SafetyError("An arbitrage route requires permission for all three leg attempts")
-        if strategy == "twap":
-            raise SafetyError("Use the existing finite TWAP authorization for TWAP")
-        if strategy in programs.STRATEGIES:
-            programs.validate_markets(e.settings, e.resolve)
-            saved = e.store.get(programs.key(e))
-            if saved and (
-                saved["status"] == "complete"
-                or saved["config"] != programs.configuration(e.settings)
-            ):
-                raise SafetyError(
-                    "Create a New strategy run before authorizing changed/completed settings"
-                )
-        if strategy == "dca" and (
-            dec(e.settings["dca_amount"]) * e.settings["dca_count"] > budget
-            or e.settings["dca_count"] > count
-            or e.settings["dca_count"] * e.settings["dca_period_seconds"] > duration
-        ):
-            raise SafetyError(
-                "DCA schedule, total prefunding and order count must fit this finite authorization"
-            )
-        if strategy in {"htf", "scalp"}:
-            # Finish history I/O before capturing the preview's quote cohort.
-            if strategy == "htf":
-                from kairos.htf_review import native_rows
-
-                minutes = e.settings["candle_minutes"]
-                rows = await e.client.bars(pair, minutes)
-                cutoff = int(e.clock()) // (minutes * 60) * minutes * 60
-                if native_rows(pair, rows, cutoff, minutes)[0] is None:
-                    raise SafetyError("Demo HTF requires 30 adjacent completed native bars")
-            else:
-                scalping.signal(await e.client.candles(pair, 1), e.settings, e.clock())
         # Every valuation uses an actual native same-currency market, never parity.
         for market in selected:
             await e.client.wait_limit_reference(
@@ -208,21 +157,12 @@ async def preview(e, values):
                 "budget": str(budget / prices[market.quote]),
                 "fee_bps": str(fee),
             }
-        if (
-            strategy in {"maker", "arbitrage"}
-            or strategy == "htf"
-            and e.settings["htf_policy"] != "multibar-v2"
-        ):
-            if e.jev is None:
-                raise SafetyError(
-                    "This strategy requires the configured Jev model; no deterministic substitute"
-                )
         if generation != e.stop_generation or e.shutting_down:
             raise SafetyError("Demo strategy preview revoked by Stop")
         proposal = {
             "id": uuid.uuid4().hex,
             "kind": "strategy",
-            "strategy": strategy,
+            "strategy": "fib-meta",
             "environment": "demo",
             "account": "••••" + proof["config"]["uid"][-4:],
             "account_scope": fingerprint({"uid": proof["config"]["uid"], "environment": "demo"}),
@@ -248,16 +188,12 @@ async def preview(e, values):
             "write_gate": e.client.allow_writes,
             "claimed": False,
             "confirmation": confirmation(e, "strategy"),
-            "meta_terms": meta_strategy.configuration(e)
-            if strategy in meta_strategy.FAMILIES
-            else None,
+            "meta_terms": meta_strategy.configuration(e),
             "legacy_dust": legacy_dust,
-            "program_terms": programs.configuration(e.settings)
-            if strategy in programs.STRATEGIES
-            else None,
+            "program_terms": None,
             "protocol": "okx-demo-bounded-strategies-v1; separate from the frozen Alpaca trial",
-            "dust_policy": "Existing inventory remains owned. Metas reject unrelated inventory except disclosed, proven below-lot legacy TWAP dust, which stays segregated, marked and risk-reserved. HTF/scalp exclude existing inventory. No cleanup buy, reset or automatic liquidation.",
-            "execution_policy": "HTF initial book reads may wait up to 60s within the original authorization before evaluation; no orders or protective exits while data is unavailable, and recovered entry candidates are re-baselined. Before HTF evaluation, authenticated fees are refreshed with up to 30s total grace for transient fee reads and post-fee book timeouts, within the original deadline; no orders or protective exits until fresh fees and books pass checks. Fee-age and authorized fee limits are unchanged. Later execution failures still stop the run. One outstanding order; IOC or demo post-only. Resting orders are locally canceled after at most 30s plus scheduler/settlement latency, or on Stop/expiry. OKX post-only has no server-side expiry here and can remain open during an outage. Restart never rearms. Price bounds also constrain protective exits; holdings can remain after permission ends.",
+            "dust_policy": "Fibonacci rejects unrelated inventory except disclosed, proven below-lot legacy TWAP dust, which stays segregated, marked and risk-reserved. No cleanup buy, reset or automatic liquidation.",
+            "execution_policy": "Cash IOC only. Fresh books, fees and settled ownership are required. No catch-up or automatic rearming. Absolute price bounds also constrain bot-managed protective exits; holdings can remain after permission ends.",
             "budget_policy": "Cumulative buy commitments per market in each listed native quote; starting-currency spending is also capped across markets. Intermediate currencies are never added together or treated at parity. Sales use allocated/acquired inventory only. Every durable attempt consumes the global count, even when rejected or unfilled.",
         }
         e.store.put("okx-preview:" + proposal["id"], proposal)
@@ -312,9 +248,7 @@ async def recheck(e, proposal):
         raise SafetyError("Demo owned balances/fees changed after preview; inspect a new preview")
     if e.client.environment != "demo" or {p.id for p in markets(e)} != set(proposal["markets"]):
         raise SafetyError("Demo strategy environment/market scope changed")
-    if e.settings["strategy"] in meta_strategy.FAMILIES and meta_strategy.ownership(
-        e
-    ) != proposal.get("legacy_dust"):
+    if meta_strategy.ownership(e) != proposal.get("legacy_dust"):
         raise SafetyError("Legacy dust terms changed since preview; prepare a new preview")
     for identifier, limit in proposal["markets"].items():
         pair = e.resolve(identifier)
@@ -322,26 +256,3 @@ async def recheck(e, proposal):
             raise SafetyError("Demo strategy market rules changed")
         if max(e.fees.reserve(pair), e.fees.reserve(pair, True)) > dec(limit["fee_bps"]):
             raise SafetyError("Demo strategy fees increased; prepare a new preview")
-
-
-async def run(e):
-    strategy = e.settings["strategy"]
-    if strategy in programs.STRATEGIES:
-        await programs.run(e)
-    elif strategy in meta_strategy.FAMILIES:
-        await meta_strategy.run(e)
-    elif strategy == "htf":
-        await e.wait_htf_book()
-        await e.wait_htf_fees()
-        await htf.run(e)
-    elif strategy == "scalp":
-        await scalping.run(e)
-    elif strategy == "arbitrage":
-        scope = e.permission()
-        used = sum(o.get("authorization_id") == scope["id"] for o in e.orders())
-        if used + 3 > scope["max_orders"]:
-            e.running = False
-            return
-        await e.arbitrage(e.resolve(e.settings["pair"]))
-    else:
-        await e.directional(e.resolve(e.settings["pair"]))

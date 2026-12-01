@@ -18,7 +18,7 @@ from kairos.accounts import SOURCES, account_snapshot
 from kairos.alpaca import Alpaca
 from kairos.alpaca_engine import AlpacaEngine
 from kairos.alpaca_markets import ACCOUNT_SOURCES, AlpacaMarkets
-from kairos.clients import Jev, Kraken, ticker_feed
+from kairos.clients import Kraken, ticker_feed
 from kairos.domain import CANDLE_INTERVALS, SafetyError
 from kairos.engine import Engine
 from kairos.exchanges import ExchangeDesk
@@ -435,25 +435,11 @@ async def command(request):
         from kairos import okx_cycle
 
         if action == "okx-preview":
-            if isinstance(data, dict) and data.get("kind") == "strategy":
-                require_new_run(engine.settings["strategy"])
-                if engine.settings["strategy"] != "fib-meta":
-                    raise SafetyError(
-                        "Save Fibonacci Meta for a Demo strategy preview; TWAP has its own preview"
-                    )
             proposal = await okx_cycle.preview(engine, data)
             request.app["feed_restart"].set()
             return web.json_response({"preview": proposal, "state": engine.snapshot()})
         if set(data) != {"preview_id", "confirmation"}:
             raise SafetyError("Authorize the exact saved OKX preview, not replacement parameters")
-        proposal = engine.store.get("okx-preview:" + str(data["preview_id"]))
-        if proposal and proposal["kind"] == "strategy":
-            require_new_run(proposal.get("strategy"))
-            require_new_run(engine.settings["strategy"])
-            if proposal["strategy"] != "fib-meta" or engine.settings["strategy"] != "fib-meta":
-                raise SafetyError(
-                    "Authorize Fibonacci Meta using its Demo preview; TWAP has separate consent"
-                )
         await okx_cycle.authorize(engine, data["preview_id"], data["confirmation"])
     elif action == "settings":
         if isinstance(data, dict) and "strategy" in data:
@@ -503,8 +489,9 @@ async def command(request):
     elif action == "qualify-paper":
         if not isinstance(engine, AlpacaEngine):
             raise SafetyError("Execution qualification is Alpaca paper only")
-        require_new_run("htf")  # This qualification opens a new HTF test holding.
-        await engine.qualify_paper(data.get("confirmation"), data.get("previous_qualification_id"))
+        raise SafetyError(
+            "New Alpaca HTF qualification is retired; existing recovery remains available"
+        )
     elif action == "qualify-exit":
         if not isinstance(engine, AlpacaEngine):
             raise SafetyError("Qualification recovery is Alpaca paper only")
@@ -605,10 +592,7 @@ async def shutdown(app):
     engine.shutting_down = True
     app["hub"].close()
     try:
-        if app.get("restart_control") and isinstance(engine, OKXEngine):
-            await engine.suspend()
-        else:
-            await engine.stop()  # Latches Stop before awaiting an in-flight cycle.
+        await engine.stop()  # Latches Stop before awaiting an in-flight cycle.
     except Exception as exc:
         error_id = diagnostics.capture(exc, "shutdown-reconciliation")
         engine.event(
@@ -638,11 +622,6 @@ async def lifecycle(app):
             os.environ.get("KRAKEN_API_KEY", ""),
             os.environ.get("KRAKEN_PRIVATE_KEY", ""),
             os.environ.get("ALLOW_LIVE_TRADING", "false").lower() == "true",
-        )
-        jev = Jev(
-            session,
-            os.environ.get("JEV_API_KEY", ""),
-            os.environ.get("JEV_MODEL", Jev.DEFAULT_MODEL),
         )
         futures = FuturesTrading(
             session,
@@ -676,7 +655,7 @@ async def lifecycle(app):
         alerts = DiscordAlerts(session, os.environ.get("KAIROS_DISCORD_WEBHOOK_URL", ""))
 
         def alpaca_engine(publish):
-            engine = AlpacaEngine(alpaca_store, alpaca, jev, publish, observe=True)
+            engine = AlpacaEngine(alpaca_store, alpaca, None, publish, observe=True)
             engine.operations.alerts = alerts
             return engine
 
@@ -684,19 +663,19 @@ async def lifecycle(app):
             app,
             store,
             {
-                "kraken": lambda publish: Engine(store, kraken, jev, publish, futures=futures),
+                "kraken": lambda publish: Engine(store, kraken, None, publish, futures=futures),
                 "alpaca": alpaca_engine,
                 "okx": lambda publish: OKXEngine(
                     okx_stores["okx"],
                     okx_clients["okx"],
-                    jev,
+                    None,
                     publish,
                     restart_control=app.get("restart_control"),
                 ),
                 "okx-demo": lambda publish: OKXEngine(
                     okx_stores["okx-demo"],
                     okx_clients["okx-demo"],
-                    jev,
+                    None,
                     publish,
                     restart_control=app.get("restart_control"),
                 ),

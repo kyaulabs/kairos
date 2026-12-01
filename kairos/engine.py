@@ -16,8 +16,15 @@ from kairos.futures import FuturesDesk
 from kairos.futures import new_ledger as futures_ledger
 from kairos.htf_review import ExpiredReview, HTFReview, check_intent, intent_deadline
 from kairos.market_data import PendingCandle
-from kairos.settings import DEFAULTS, load_settings, validate_settings
-from kairos.strategies import limit_price, plan_cycle, plan_leg, triangle
+from kairos.settings import (
+    DEFAULTS,
+    NEW_RUN_STRATEGIES,
+    STRATEGIES,
+    load_settings,
+    require_new_run,
+    validate_settings,
+)
+from kairos.strategies import limit_price, triangle
 
 # Fingerprint execution sources, not credentials or mutable deployment settings.
 EXECUTION_REVISION = hashlib.sha256(
@@ -833,6 +840,11 @@ class Engine:
             if not self.ready:
                 raise SafetyError("Market catalog is not ready")
             self.validate_capabilities(self.settings)
+            strategy = self.settings["strategy"]
+            # The retained HTF replay passes its own offline review adapter.
+            # The dashboard worker no longer constructs a model client.
+            if strategy in STRATEGIES and (strategy != "htf" or self.jev is None):
+                require_new_run(strategy)
             if self.orders(active=True) or self.recovery_required:
                 raise SafetyError("Reconcile outstanding orders/cycle before starting")
             if (
@@ -850,29 +862,17 @@ class Engine:
             meta = self.settings["strategy"] in meta_strategy.FAMILIES
             if meta:
                 meta_strategy.prepare(self)
-            scalp = self.settings["strategy"] == "scalp"
-            if scalp:
-                scalping.prepare(self)
             trend = self.settings["strategy"] == "htf"
             if trend:
                 htf.prepare(self)
             if (
-                not scalp
-                and not meta
+                not meta
                 and self.settings["strategy"] not in programs.STRATEGIES
-                and not self.jev.key
+                and not getattr(self.jev, "key", None)
                 and not (trend and self.settings["htf_policy"] == "multibar-v2")
             ):
                 raise SafetyError("JEV_API_KEY is not configured")
-            await self.valuation(
-                enforce=not (
-                    meta
-                    or scalp
-                    and scalping.snapshot(self)["position"]
-                    or trend
-                    and htf.snapshot(self)["position"]
-                )
-            )
+            await self.valuation(enforce=not (meta or trend and htf.snapshot(self)["position"]))
             programs.prepare(self)
             if restart:
                 feed = self.kraken.market_data
@@ -1501,192 +1501,6 @@ class Engine:
         if order["status"] not in TERMINAL:
             raise SafetyError("IOC settlement not confirmed; engine stopped")
 
-    async def decision(self, state):
-        decision = await self.jev.decide(state)
-        decision.update(
-            strategy=self.settings["strategy"],
-            pair=self.settings["pair"],
-            mode=self.mode,
-            ts=time.time(),
-            state=state,
-        )
-        self.latest_decision = decision
-        self.event("decision", decision)
-        return (
-            decision["action"]
-            if dec(decision["confidence"]) >= dec(self.settings["min_confidence"])
-            else "hold"
-        )
-
-    async def directional(self, pair):
-        if self.settings["strategy"] == "htf":
-            return await htf.run(self)
-        if self.settings["product"] == "futures":
-            return await self.futures.directional(pair)
-        maker = self.settings["strategy"] == "maker"
-        is_margin = self.settings["product"] == "margin"
-        position = dec(
-            (self.store.get("margin") or {})
-            .get("positions", {})
-            .get(pair.id, {})
-            .get("quantity", 0)
-        )
-        state = {
-            "strategy": self.settings["strategy"],
-            "symbol": pair.symbol,
-            "inventory": str(position if is_margin else self.balance(pair.base)),
-            "long_only": not is_margin,
-            "product": self.settings["product"],
-            "note": "Paper margin: buy opens/increases long or closes short; sell opens/increases short or closes long"
-            if is_margin
-            else "Unleveraged spot",
-        }
-        book = await self.kraken.book(pair)
-        bid_depth = sum(v for _, v in book.bids[:10])
-        ask_depth = sum(v for _, v in book.asks[:10])
-        state.update(
-            mid=str(book.mid),
-            spread_bps=str(book.spread_bps),
-            liquidity="bid-heavy" if bid_depth > ask_depth else "ask-heavy",
-            taker_fee_bps=str(self.fees.rate(pair)),
-            maker_fee_bps=str(self.fees.rate(pair, True)),
-        )
-        side = await self.decision(state)
-        if not self.running or side == "hold":
-            return
-        if not is_margin and side == "sell" and self.balance(pair.base) <= 0:
-            self.event("skip", {"reason": "No bot-owned inventory to sell"})
-            return
-        # Re-read after inference; do not execute on an aged pre-model snapshot.
-        book = await self.kraken.book(pair)
-        fee = self.fees.reserve(pair, maker) / BPS
-        price = limit_price(
-            book,
-            side,
-            self.settings["slippage_bps"],
-            maker_fee_bps=self.fees.reserve(pair, True) if maker else None,
-        )
-        _, exposure = await self.valuation(enforce=True)
-        budget, exposure_cap = self.limits()
-        if is_margin:
-            volume = floor(budget / price, pair.lot)
-            if (side == "sell" and position > 0) or (side == "buy" and position < 0):
-                volume = min(volume, abs(position))
-        elif side == "buy":
-            budget = min(budget, self.balance(pair.quote) / (1 + fee), exposure_cap - exposure)
-            volume = floor(max(ZERO, budget) / price, pair.lot)
-        else:
-            volume = floor(min(budget / price, self.balance(pair.base)), pair.lot)
-        if volume < pair.minimum or volume * price < pair.cost_minimum:
-            self.event(
-                "skip", {"reason": "Available allocation/inventory is below market minimums"}
-            )
-            return
-        await self.place(pair, side, volume, price, book, maker)
-
-    async def arbitrage(self, pair):
-        routes = triangle(pair, self.kraken.pairs)
-        books = {leg.pair.id: await self.kraken.book(leg.pair) for leg in routes[0]}
-        _, exposure = await self.valuation(enforce=True)
-        order_cap, exposure_cap = self.limits()
-        amount = min(
-            order_cap / (1 + max(self.fees.reserve(leg.pair) for leg in routes[0]) / BPS),
-            self.balance(pair.quote),
-            exposure_cap - exposure,
-        )
-        if amount <= 0:
-            self.event("skip", {"reason": "No free arbitrage allocation"})
-            return
-        candidates = []
-        for route in routes:
-            try:
-                candidates.append(
-                    (plan_cycle(route, books, amount, self.settings, self.fees), route)
-                )
-            except SafetyError:
-                continue
-        if not candidates:
-            self.event("skip", {"reason": "Cycle fails minimum-size or depth requirements"})
-            return
-        plan, route = max(candidates, key=lambda item: dec(item[0]["edge_bps"]))
-        # Reserve room for the profitable final leg: the per-order cap applies to
-        # every leg's notional, not only the first leg's starting capital.
-        quote_prices = {pair.quote: dec(1)}
-        for snapshot in books.values():
-            if snapshot.pair.quote == pair.quote:
-                quote_prices[snapshot.pair.base] = snapshot.asks[0][0]
-        peak_notional = max(
-            dec(p["volume"]) * dec(p["limit"]) * quote_prices[leg.pair.quote]
-            for p, leg in zip(plan["legs"], route, strict=True)
-        )
-        if peak_notional > order_cap:
-            amount *= order_cap / peak_notional * dec("0.999")
-            plan = plan_cycle(route, books, amount, self.settings, self.fees)
-        eligible = dec(plan["edge_bps"]) >= dec(self.settings["arb_min_profit_bps"])
-        action = await self.decision(
-            {
-                "strategy": "arbitrage",
-                "symbol": pair.symbol,
-                "plan": plan,
-                "eligible_after_costs": eligible,
-                "note": "Three sequential spot orders, not an atomic transaction",
-            }
-        )
-        if not eligible or action != "buy":
-            self.event("skip", {"reason": "No approved positive-net cycle after fees and slippage"})
-            return
-        # Recheck the whole opportunity after Jev, then refresh each leg before sending.
-        books = {leg.pair.id: await self.kraken.book(leg.pair) for leg in route}
-        for book in books.values():
-            book.fresh(self.settings["stale_seconds"])
-        plan = plan_cycle(route, books, amount, self.settings, self.fees)
-        if dec(plan["edge_bps"]) < dec(self.settings["arb_min_profit_bps"]):
-            self.event("skip", {"reason": "Arbitrage opportunity disappeared during assessment"})
-            return
-        cycle = {"id": str(uuid.uuid4()), "mode": self.mode, "plan": plan, "completed_legs": 0}
-        if self.exchange == "okx-demo":
-            cycle["authorization_id"] = self.permission()["id"]
-        self.store.put("cycle", cycle)
-        self.recovery_required = True
-        output = amount
-        for index, leg in enumerate(route):
-            book = await self.kraken.book(leg.pair)
-            volume, price, _ = plan_leg(
-                leg,
-                book,
-                output,
-                self.fees.reserve(leg.pair),
-                dec(self.settings["slippage_bps"]),
-            )
-            # Do not let a deteriorated leg escape the original cycle's price bounds.
-            bound = dec(plan["legs"][index]["limit"])
-            if (leg.side == "buy" and price > bound) or (leg.side == "sell" and price < bound):
-                raise SafetyError(
-                    "Arbitrage leg moved beyond its bound; inspect intermediate inventory"
-                )
-            order = await self.place(leg.pair, leg.side, volume, price, book)
-            cycle["completed_legs"] = index + 1
-            self.store.put("cycle", cycle)
-            if dec(order["filled"]) != volume:
-                raise SafetyError("Arbitrage leg partially filled; inspect intermediate inventory")
-            output = (
-                dec(order["filled"]) - dec(order.get("fees", {}).get(order["base"], 0))
-                if leg.side == "buy"
-                else dec(order["cost"]) - dec(order["fee"])
-            )
-        self.store.put("cycle", None)
-        self.recovery_required = False
-        self.event(
-            "cycle",
-            {
-                "id": cycle["id"],
-                "mode": self.mode,
-                "input": str(amount),
-                "output": str(output),
-                "note": "Residual rounding dust remains in the ledger",
-            },
-        )
-
     async def recover_capital(self):
         if not self.settings["recover_initial"] or self.settings["product"] != "spot":
             return False
@@ -1823,27 +1637,18 @@ class Engine:
                 if self.mode == "dry-run":
                     await self.paper_makers()
                 await self.cancel_active()
-                scalp = self.settings["strategy"] == "scalp"
                 trend = self.settings["strategy"] == "htf"
-                meta = self.settings["strategy"] in meta_strategy.FAMILIES
+                meta = self.settings["strategy"] == "fib-meta"
                 if meta:
                     await meta_strategy.run(self)
-                elif scalp:
-                    await scalping.run(self)
                 elif trend:
                     await htf.run(self)
                 else:
                     await self.valuation(enforce=True)
-                pair = self.resolve(self.settings["pair"])
-                recovered = False if scalp or meta else await self.recover_capital()
-                if not recovered and not scalp and not trend and not meta:
-                    if self.settings["strategy"] in programs.STRATEGIES:
-                        await programs.run(self)
-                    elif self.settings["strategy"] == "arbitrage":
-                        await self.arbitrage(pair)
-                    else:
-                        await self.directional(pair)
-                await self.valuation(enforce=not (scalp or trend or meta))
+                recovered = False if meta else await self.recover_capital()
+                if not recovered and not trend and not meta:
+                    await programs.run(self)
+                await self.valuation(enforce=not (trend or meta))
                 if self.candle_retries:
                     self.event(
                         "system", {"message": "Execution candles recovered; normal checks resumed"}
@@ -1903,6 +1708,15 @@ class Engine:
 
     async def run(self):
         while True:
+            scope = getattr(self, "authorization", None) or {}
+            if (
+                self.running
+                and self.settings["strategy"] not in NEW_RUN_STRATEGIES
+                and scope.get("kind") != "execution_cycle"
+            ):
+                await self.stop()
+                self.last_error = "Saved strategy is retired; trading remains stopped."
+                self.emit_state()
             await self.tick()
             await asyncio.sleep(self.settings["interval_seconds"])
 
