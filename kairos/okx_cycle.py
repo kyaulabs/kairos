@@ -82,6 +82,8 @@ async def preview(e, values):
         if kind not in {"execution_cycle", "twap"}:
             raise SafetyError("Only execution_cycle and finite TWAP are available for OKX")
         validate_cycle_strategy(e, kind)
+        if kind == "twap" and e.settings["strategy"] != "twap":
+            raise SafetyError("Select and save TWAP before requesting a finite TWAP preview")
         if not e.client.configured:
             raise SafetyError(
                 f"OKX {e.client.environment} credentials missing; install this environment's credentials privately"
@@ -344,6 +346,8 @@ async def authorize(e, preview_id, phrase):
             raise SafetyError(
                 "OKX requires the exact unused finite preview and its explicit confirmation"
             )
+        if proposal["kind"] == "twap" and e.settings["strategy"] != "twap":
+            raise SafetyError("Finite TWAP authorization requires the saved TWAP strategy")
         if (
             proposal["environment"] != e.client.environment
             or e.clock() >= proposal["expires_at"]

@@ -12,8 +12,10 @@ Kairos 0.2.0 adds an optional Alpaca adapter for USD crypto and listed US stocks
 
 | Market | Supported execution | Data |
 | --- | --- | --- |
-| USD crypto | HTF pullback, market making, Bollinger scalping, DCA, TWAP, rebalancing | Free Alpaca US execution-book stream and REST bars |
-| Listed US stocks/ETFs | Long-only, whole-share DCA, TWAP and rebalancing | Free IEX quotes/bars; not consolidated NBBO |
+| USD crypto | Bounded TWAP | Free Alpaca US execution-book stream and REST bars |
+| Listed US stocks/ETFs | Long-only, whole-share TWAP | Free IEX quotes/bars; not consolidated NBBO |
+
+Other strategies and new HTF qualification buys are retired. The recovery and fee notes below also apply to existing historical records; their presence does not make those strategies startable.
 
 Equity orders are regular-session limit orders only. Slice sizes must afford whole shares; TWAP also needs at least one whole share per slice. Schedules use elapsed wall time. Closed-session and missed slots are skipped rather than queued or caught up. Mixed equity/crypto rebalance baskets wait for the equity session. Equity HTF/scalping, fractional shares, shorts, margin, options and arbitrage are not supported.
 

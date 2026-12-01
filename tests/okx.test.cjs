@@ -19,7 +19,7 @@ function fixture() {
   };
   const document = {getElementById:node, createElement:() => ({})};
   runInNewContext(readFileSync(path.join(__dirname, '../kairos/static/okx.js'), 'utf8'), {window:browser, document, Date, AbortSignal});
-  const state = {exchange:'okx-demo', environment:'demo', settings:{pair:'okx-demo:BTC-USD:USDC'}, credentials_configured:true, write_gate:true, running:false, armed:false};
+  const state = {exchange:'okx-demo', environment:'demo', settings:{pair:'okx-demo:BTC-USD:USDC', strategy:'twap'}, credentials_configured:true, write_gate:true, running:false, armed:false};
   const preview = {id:'one-use-id', kind:'execution_cycle', environment:'demo', instrument:'BTC-USD', spending_currency:'USDC', write_gate:true, expires_at:Date.now()/1000 + 60, confirmation:'AUTHORIZE OKX DEMO EXECUTION_CYCLE', budget:'25'};
   const request = async (route, body) => { calls.push({route, body}); return route === 'okx-preview' ? {state, preview} : state; };
   node('okx-inputs').querySelectorAll = () => ['kind','pair','allocation','budget','buy','sell','exits','duration','allowance'].map(id => node('okx-' + id));
@@ -30,22 +30,34 @@ function fixture() {
 }
 
 test('demo strategy preview preserves native budgets and separates consent from preflight', async () => {
-  const {controller, node, preview, calls} = fixture();
+  const {controller, node, state, preview, calls} = fixture();
+  state.settings.strategy = 'fib-meta';
   node('kind').value = preview.kind = 'strategy';
   node('budget').value = '24.999999999999999';
   node('max-orders').value = '4'; node('duration').value = '7200';
-  preview.strategy = 'htf'; preview.protocol = 'okx-demo-bounded-strategies-v1';
+  preview.strategy = 'fib-meta'; preview.protocol = 'okx-demo-bounded-strategies-v1';
   preview.markets = {'okx-demo:BTC-USDT:USDT': {budget:'24.999999999999999', quote:'USDT'}};
-  preview.execution_policy = 'post-only; local cancellation, not exchange expiry';
+  preview.execution_policy = 'cash IOC; bot-managed protection';
   await controller.preview();
   assert.equal(calls[0].body.kind, 'strategy');
   assert.equal(calls[0].body.budget, '24.999999999999999');
   assert.equal(calls[0].body.max_orders, 4);
   assert.equal(calls[0].body.duration_seconds, 7200);
   assert.deepEqual(JSON.parse(node('preview-data').textContent).markets, preview.markets);
-  assert.match(node('preview-data').textContent, /local cancellation/);
+  assert.match(node('preview-data').textContent, /bot-managed protection/);
   assert.equal(node('authorize').disabled, true);
   assert.deepEqual(calls.map(c => c.route), ['okx-preview']);
+});
+
+test('Fibonacci blocks the separate execution diagnostic without blocking its own preview', async () => {
+  const {controller, node, state, calls} = fixture();
+  state.settings.strategy = 'fib-meta'; controller.render(state, true);
+  assert.equal(node('open').disabled, true);
+  await controller.preview();
+  assert.equal(calls.length, 0);
+  controller.open('strategy');
+  assert.equal(controller.dialog.open, true);
+  assert.equal(node('preview').disabled, false);
 });
 
 test('live UI never requests a demo strategy preview', async () => {
@@ -54,11 +66,26 @@ test('live UI never requests a demo strategy preview', async () => {
   node('kind').value = 'strategy';
   await controller.preview();
   assert.equal(calls.length, 0);
-  assert.match(node('status').textContent, /requires OKX Demo/);
+  assert.match(node('status').textContent, /on OKX Demo/);
+});
+
+test('retired settings cannot preview a Demo strategy or TWAP by changing the operation', async () => {
+  const {controller, node, state, calls} = fixture();
+  state.settings.strategy = 'dca';
+  for (const kind of ['strategy', 'twap']) {
+    node('kind').value = kind; controller.buttons();
+    assert.equal(node('preview').disabled, true);
+    await controller.preview();
+  }
+  assert.equal(calls.length, 0);
+  controller.open('execution_cycle');
+  assert.equal(node('preview').disabled, false);
+  assert.equal(node('dialog-stop').disabled, false);
 });
 
 test('TWAP preview shows the original quote and fixed-limit warning without authorizing', async () => {
-  const {controller, node, preview, calls} = fixture();
+  const {controller, node, state, preview, calls} = fixture();
+  state.settings.strategy = 'twap';
   node('kind').value = preview.kind = 'twap';
   preview.price_check = {side:'sell', bid:'82783.2', ask:'82783.3', parent_limit:'82745', source_time:1791434199.54, notice:'Current-price check only, not a price reservation.'};
   await controller.preview();

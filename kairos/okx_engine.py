@@ -14,7 +14,7 @@ from kairos.fees import FeeUnavailable
 from kairos.okx import OKXBeforeSend, OKXRejected, PendingOKX, PendingOKXBook
 from kairos.okx_reconciliation import bill_evidence
 from kairos.restart import StopRevoked
-from kairos.settings import DEFAULTS, validate_settings
+from kairos.settings import DEFAULTS, NEW_RUN_STRATEGIES, validate_settings
 from kairos.strategies import limit_price
 
 HTF_BOOK_WAIT_SECONDS = 60
@@ -1496,13 +1496,14 @@ class OKXEngine(Engine):
             restart_recovery={
                 "supported": self.client.environment == "demo"
                 and self.settings["strategy"] == "htf"
+                and "htf" in NEW_RUN_STRATEGIES
                 and bool(self.restart_control),
                 "checkpointed": bool(self.store.get("restart-checkpoint")),
-                "policy": "Same-boot finite demo HTF only; reconcile before resume; original deadlines and limits; Stop always revokes",
+                "policy": "HTF resume is retired. Restart reconciles original orders without resuming trading.",
             },
             capabilities={
                 "crypto_spot": "OKX U.S. cash spot; isolated live/demo",
-                "programs": "finite demo strategies; live execution_cycle/TWAP only",
+                "programs": "Fibonacci on Demo; finite TWAP and execution-cycle diagnostics",
                 "funding_policy": "explicit allocation; no conversions, transfers, borrowing or withdrawals",
                 "unsupported": "live predictive strategies, margin, derivatives and local fill simulation",
             },

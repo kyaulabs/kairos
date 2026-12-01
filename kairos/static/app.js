@@ -166,7 +166,7 @@
     $('close-futures').disabled = busy || state?.running || state?.settings.product !== 'futures';
     $('program-settings').hidden = !scheduledStrategy(strategy);
     $('bot-market-label').textContent = strategy === 'rebalance' ? 'Anchor market · basket configured below' : 'Bot market';
-    $('new-program').disabled = busy || state?.running || strategy !== state?.settings.strategy;
+    $('new-program').disabled = busy || state?.running || strategy !== state?.settings.strategy || settingsSchema.strategies[strategy]?.retired;
     settingsHelp?.refresh();
   }
   function loadForm() {
@@ -277,20 +277,25 @@
     $('engine-status').classList.toggle('running', state.operations ? state.operations.status === 'running' : state.running);
     $('engine-status').classList.toggle('waiting', ['qualifying','waiting-data','waiting-account','settling-fees','retry-wait'].includes(state.operations?.status));
     $('engine-status').classList.toggle('halted', state.operations?.status === 'halted');
-    $('engine-strategy').textContent = settingsSchema.strategies[state.settings.strategy].label;
-    $('engine-error').hidden = !(state.error || state.start_block_reason);
-    $('engine-error').textContent = state.start_block_reason || state.error || '';
-    $('start').textContent = native ? (state.settings.strategy === 'twap' ? 'Preview TWAP…' : 'Preview strategy…') : 'Start';
-    $('start').hidden = state.running || !!(state.error || state.start_block_reason);
-    $('restart').hidden = state.running || !(state.error || state.start_block_reason);
+    const definition = settingsSchema.strategies[state.settings.strategy];
+    const retired = definition.retired;
+    const retiredNotice = retired && !state.running ? 'Saved strategy retired. Choose and save a supported strategy for a new run. History and holdings are retained.' : '';
+    if (retiredNotice && !state.error) $('engine-status').textContent = 'Paused · retired strategy';
+    $('engine-strategy').textContent = definition.label + (retired ? ' · retired' : '');
+    const engineNotice = [(!retired && state.start_block_reason) || state.error, retiredNotice].filter(Boolean).join(' ');
+    $('engine-error').hidden = !engineNotice;
+    $('engine-error').textContent = engineNotice;
+    $('start').textContent = native ? (state.settings.strategy === 'twap' ? 'Preview TWAP…' : 'Preview Fibonacci…') : 'Start';
+    $('start').hidden = state.running || retired || !!(state.error || state.start_block_reason);
+    $('restart').hidden = state.running || (retired && !native) || !(state.error || state.start_block_reason);
     $('restart').textContent = state.start_block_reason ? 'Qualification required' : 'Restart engine';
     $('restart').title = state.start_block_reason || '';
     $('stop').hidden = !stopAvailable;
     $('reconcile').hidden = hosted && !state.manual_exit_reconciliation_available;
     $('reconcile').textContent = hosted ? 'Reconcile manual sale' : 'Reconcile';
     $('reconcile').disabled = hosted && (busy || !connected || state.running || !state.ready);
-    $('start').disabled = busy || !connected || state.running || !state.ready || state.recovery_required || !!state.start_block_reason;
-    $('restart').disabled = busy || !connected || state.running || !state.ready || state.recovery_required || !!state.start_block_reason;
+    $('start').disabled = busy || !connected || state.running || retired || !state.ready || state.recovery_required || !!state.start_block_reason;
+    $('restart').disabled = busy || !connected || state.running || (retired && !native) || !state.ready || state.recovery_required || !!state.start_block_reason;
     $('settings-fields').disabled = busy || state.running;
     updateStrategyMarket(); updateProgramFields();
     $('mode').disabled = busy || !connected || hosted || native;
@@ -302,10 +307,9 @@
     updateFeeStatus();
     strategyReview.render(state, connected);
     const data = state.market_data;
-    $('market-data-status').textContent = native ? `OKX U.S. ${state.environment} execution: ${data?.status || 'unavailable'} · ${data?.books_ready || 0}/${data?.books_total || 0} native books5 snapshots fresh. No live/demo or venue fallback. ${data?.error || ''} Native REST candles are chart-only, not execution inputs. Predictive strategies are unavailable.` : hosted ? `Alpaca execution data: ${data?.status || 'unavailable'} · ${data?.books_ready || 0}/${data?.books_total || 0} books fresh. Crypto: US WebSocket with bounded REST fallback. Equities: IEX only (not consolidated NBBO), regular sessions and whole shares. ${state.market_session && !state.market_session.is_open ? 'Session closed; no equity orders. Elapsed schedule slots are skipped, not queued.' : ''} Passive crypto limits have no post-only guarantee; GTC cancellation requires Kairos online.` : state.settings.product === 'futures' ? 'Execution data: Futures REST (separate adapter).' : data?.books_total ? `Execution data · last engine check: public WS ${data.status}, ${data.books_ready}/${data.books_total} books fresh.${data.candle_minutes ? ` ${data.candle_minutes}m candles; last read ${data.last_candle_source || 'pending'}.` : ''} ${data.error || 'REST bootstrap/recovery enabled.'}` : 'Execution data: REST; public streams not active.';
+    $('market-data-status').textContent = native ? `OKX U.S. ${state.environment} execution: ${data?.status || 'unavailable'} · ${data?.books_ready || 0}/${data?.books_total || 0} native books5 snapshots fresh. No live/demo or venue fallback. ${data?.error || ''} Chart candles are separate from strategy history. Fibonacci is available only on Demo.` : hosted ? `Alpaca execution data: ${data?.status || 'unavailable'} · ${data?.books_ready || 0}/${data?.books_total || 0} books fresh. Crypto: US WebSocket with bounded REST fallback. Equities: IEX only (not consolidated NBBO), regular sessions and whole shares. ${state.market_session && !state.market_session.is_open ? 'Session closed; no equity orders. Elapsed schedule slots are skipped, not queued.' : ''} Passive crypto limits have no post-only guarantee; GTC cancellation requires Kairos online.` : state.settings.product === 'futures' ? 'Execution data: Futures REST (separate adapter).' : data?.books_total ? `Execution data · last engine check: public WS ${data.status}, ${data.books_ready}/${data.books_total} books fresh.${data.candle_minutes ? ` ${data.candle_minutes}m candles; last read ${data.last_candle_source || 'pending'}.` : ''} ${data.error || 'REST bootstrap/recovery enabled.'}` : 'Execution data: REST; public streams not active.';
     $('market-data-status').classList.toggle('warning', state.settings.product !== 'futures' && !!data?.books_total && (data.books_ready < data.books_total || !!data.error));
     const decision = AssessmentView.matches(state.decision, state) ? state.decision : null;
-    const definition = settingsSchema.strategies[state.settings.strategy];
     $('assessment-panel').dataset.strategy = state.settings.strategy;
     const scheduled = scheduledStrategy(state.settings.strategy);
     const rules = scheduled || definition.deterministic || (state.settings.strategy === 'htf' && state.settings.htf_policy === 'multibar-v2');
