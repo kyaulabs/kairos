@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from kairos.domain import BPS, SafetyError, dec, floor
+from kairos.domain import BPS, SafetyError, dec
 
 
 def limit_price(book, side, slippage_bps, *, maker_fee_bps=None, parent=None):
@@ -100,42 +100,3 @@ def triangle(primary, pairs):
             reverse = [Leg(x.pair, "sell" if x.side == "buy" else "buy") for x in reversed(forward)]
             return forward, reverse
     raise SafetyError("No BTC/ETH triangular route exists for this pair and quote currency")
-
-
-def plan_leg(leg, book, amount, fee_bps, slippage_bps):
-    fee = fee_bps / BPS
-    limit = limit_price(book, leg.side, slippage_bps)
-    volume = floor(amount / (limit * (1 + fee)) if leg.side == "buy" else amount, leg.pair.lot)
-    leg.pair.validate(volume, limit)
-    filled, _ = book.fill(leg.side, volume, limit)
-    if filled < volume:
-        raise SafetyError("Insufficient displayed depth for the proposed order")
-    # Profitability assumes every leg executes at its worst permitted price.
-    output = (
-        (volume * (1 - fee) if leg.pair.id.startswith("okx") else volume)
-        if leg.side == "buy"
-        else volume * limit * (1 - fee)
-    )
-    return volume, limit, output
-
-
-def plan_cycle(legs, books, amount, settings, fees):
-    output = amount
-    planned = []
-    for leg in legs:
-        volume, limit, output = plan_leg(
-            leg,
-            books[leg.pair.id],
-            output,
-            fees.reserve(leg.pair),
-            dec(settings["slippage_bps"]),
-        )
-        planned.append(
-            {"pair": leg.pair.id, "side": leg.side, "volume": str(volume), "limit": str(limit)}
-        )
-    return {
-        "legs": planned,
-        "input": str(amount),
-        "minimum_output": str(output),
-        "edge_bps": str((output / amount - 1) * BPS),
-    }

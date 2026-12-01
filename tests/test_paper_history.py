@@ -201,8 +201,17 @@ class PaperHistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_archiving_retains_program_accounting_and_deletion_protects_saved_runs(self):
         self.engine.settings["strategy"] = "dca"
-        programs.prepare(self.engine)
-        program = self.store.get(programs.key(self.engine))
+        program = {
+            "id": "legacy-dca",
+            "strategy": "dca",
+            "config": programs.configuration(self.engine.settings),
+            "next_slot": 1,
+            "next_at": time.time() + 60,
+            "skipped_slots": 0,
+            "message": "Saved legacy program",
+            "status": "active",
+        }
+        self.store.put(programs.key(self.engine), program)
         self.record(order(strategy="dca", program_id=program["id"]))
         before = programs.snapshot(self.engine)
         await self.mutate(operation="archive")

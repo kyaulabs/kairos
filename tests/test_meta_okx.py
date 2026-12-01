@@ -50,16 +50,16 @@ class MetaDemoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.venue.calls, before)
         self.assertFalse(self.engine.running)
 
-    async def test_both_metas_dispatch_only_under_existing_finite_demo_permission(self):
-        for strategy in meta.FAMILIES:
-            with self.subTest(strategy=strategy):
-                await self.authorize_meta(strategy)
-                with patch.object(meta, "run", new_callable=AsyncMock) as run:
-                    await self.engine.tick()
-                    run.assert_awaited_once_with(self.engine)
-                self.assertTrue(self.engine.running, self.engine.last_error)
-                self.assertEqual(self.posts(), [])
-                await self.engine.stop()
+    async def test_only_fibonacci_dispatches_under_finite_demo_permission(self):
+        with self.assertRaisesRegex(SafetyError, "retired"):
+            await self.authorize_meta("vwap-meta")
+        await self.authorize_meta("fib-meta")
+        with patch.object(meta, "run", new_callable=AsyncMock) as run:
+            await self.engine.tick()
+            run.assert_awaited_once_with(self.engine)
+        self.assertTrue(self.engine.running, self.engine.last_error)
+        self.assertEqual(self.posts(), [])
+        await self.engine.stop()
 
     async def test_native_meta_scheduler_places_one_bound_entry_without_Jev(self):
         now = int(time.time()) // 900 * 900 + 903
@@ -91,21 +91,6 @@ class MetaDemoTests(unittest.IsolatedAsyncioTestCase):
                 self.engine.orders()[0]["signal_facts"]["selected_strategy"], "fib-ema"
             )
             self.engine.jev.decide.assert_not_awaited()
-
-    async def test_native_confirmed_history_bootstrap_never_places_old_setups(self):
-        await self.authorize_meta("vwap-meta")
-        cutoff = int(self.engine.clock()) // 900 * 900
-        bars = [
-            [cutoff - (299 - i) * 900, "50000", "50010", "49990", "50000", "0", "10", 0]
-            for i in range(299)
-        ]
-        with patch.object(self.client, "bars", AsyncMock(return_value=bars)) as read:
-            await self.engine.tick()
-            read.assert_awaited_once_with(self.pair, 15, count=299)
-        self.assertTrue(self.engine.running, self.engine.last_error)
-        self.assertGreaterEqual(meta.view(self.engine)["structure_observed_bars"], 73)
-        self.assertEqual(meta.view(self.engine)["confirmation_observed_bars"], 299)
-        self.assertEqual(self.posts(), [])
 
     async def test_three_clock_native_bootstrap_is_causal_ready_and_never_enters_history(self):
         now = (int(time.time()) // 14400 + 1) * 14400 + 903

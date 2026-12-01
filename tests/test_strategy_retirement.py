@@ -4,6 +4,7 @@ import unittest
 
 from aiohttp.test_utils import TestClient, TestServer
 
+from kairos.okx_cycle import confirmation
 from kairos.web import create_app
 from tests import test_okx_strategies as fixtures
 
@@ -25,9 +26,20 @@ class OKXRetirementTests(unittest.IsolatedAsyncioTestCase):
     async def post(self, action, data):
         return await self.web.post(f"/api/{action}", json=data, headers=self.headers)
 
-    async def test_retired_preview_and_old_consent_fail_before_venue_io(self):
-        # A valid unused legacy DCA preview from a previous release.
+    async def saved_retired_preview(self, kind):
         old = await self.preview()
+        self.engine.settings["strategy"] = "dca"
+        old.update(
+            kind=kind,
+            strategy="dca",
+            confirmation=confirmation(self.engine, kind),
+            settings_id=self.engine.settings_id(),
+        )
+        self.store.put("okx-preview:" + old["id"], old)
+        return old
+
+    async def test_retired_preview_and_old_consent_fail_before_venue_io(self):
+        old = await self.saved_retired_preview("strategy")
         key = "okx-preview:" + old["id"]
         calls = list(self.venue.calls)
         for kind, error in (("strategy", "retired"), ("twap", "save TWAP")):
@@ -46,10 +58,8 @@ class OKXRetirementTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_old_twap_preview_cannot_run_a_retired_schedule(self):
         # Model a TWAP-kind preview from when that endpoint didn't require TWAP settings.
-        old = await self.preview()
-        old.update(kind="twap", confirmation="AUTHORIZE OKX DEMO TWAP")
+        old = await self.saved_retired_preview("twap")
         key = "okx-preview:" + old["id"]
-        self.store.put(key, old)
         calls = list(self.venue.calls)
         response = await self.post(
             "okx-authorize", {"preview_id": old["id"], "confirmation": old["confirmation"]}

@@ -82,8 +82,17 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dca_budget_uses_saved_config_and_reserves_without_netting_sides(self):
         self.engine.settings.update(strategy="dca", dca_count=7, dca_amount="10")
-        programs.prepare(self.engine)
-        program = programs.snapshot(self.engine)
+        program = {
+            "id": "legacy-dca",
+            "strategy": "dca",
+            "config": programs.configuration(self.engine.settings),
+            "next_slot": 1,
+            "next_at": 1800000000,
+            "skipped_slots": 0,
+            "message": "Saved legacy program",
+            "status": "active",
+        }
+        self.store.put(programs.key(self.engine), program)
         self.record(
             "buy",
             strategy="dca",

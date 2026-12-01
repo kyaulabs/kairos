@@ -19,7 +19,6 @@ from kairos.store import Store
 from kairos.web import feeds
 from tests.helpers import BTC, ETH, candle_rows, fake_jev, fake_kraken
 from tests.helpers import RuleEngine as Engine
-from tests.test_scalping import candles
 
 
 def stamp(value):
@@ -507,91 +506,6 @@ class MarketDataTests(unittest.IsolatedAsyncioTestCase):
             await engine.place(BTC, "buy", dec("0.01"), dec(101), held)
         self.assertEqual(store.orders(), [])
         spot.add.assert_not_awaited()
-        jev.decide.assert_not_awaited()
-
-    async def test_paper_scalp_keeps_running_and_claims_only_after_boundary_confirmation(self):
-        boundary = int(self.now) // 60 * 60
-        with patch("kairos.market_data.time.time", return_value=boundary + 0.232) as clock:
-            rows = candles()
-            for row in rows:
-                row[5] = row[4]
-            next_row = [boundary, *rows[-1][1:]]
-            self.client.request.return_value = {BTC.id: rows}
-            self.feed.accept(candle_message(rows[-10:]))
-            self.feed.accept(
-                book_message(bids=[[dec("98.4"), dec(100)]], asks=[[dec("98.5"), dec(100)]])
-            )
-            store = Store(":memory:")
-            self.addCleanup(store.close)
-            spot, jev = fake_kraken(), fake_jev()
-            spot.market_data = self.feed
-            spot.book, spot.candles = self.client.book, self.client.candles
-            spot.marks.side_effect = lambda pairs: {p.id: dec("98.4") for p in pairs}
-            engine = Engine(store, spot, jev, lambda *_: None)
-            await engine.initialize()
-            await engine.configure(
-                {**engine.settings, "strategy": "scalp", "order_size": "200", "max_exposure": "500"}
-            )
-            await engine.start()
-
-            async def confirm(delay):
-                self.assertEqual(store.orders(), [])
-                self.assertIsNone(engine.snapshot()["scalp"]["last_candle"])
-                clock.return_value += delay
-                self.feed.accept(candle_message([next_row], kind="update"))
-
-            with patch("kairos.market_data.asyncio.sleep", side_effect=confirm) as sleep:
-                await engine.tick()
-            sleep.assert_awaited_once_with(0.5)
-            self.assertTrue(engine.running, engine.last_error)
-            self.assertIsNone(engine.last_error)
-            self.assertEqual(len(store.orders()), 1)
-            self.assertGreater(engine.balance(BTC.base), 0)
-            self.assertEqual(engine.snapshot()["scalp"]["last_candle"], boundary)
-            spot.add.assert_not_awaited()
-            jev.decide.assert_not_awaited()
-            self.client.request.assert_awaited_once()
-
-    async def test_real_stream_adapter_drives_paper_scalp_entry_and_protective_exit(self):
-        rows = candles()
-        for row in rows:
-            row[5] = row[4]
-        rows.append([rows[-1][0] + 60, *rows[-1][1:]])
-        self.client.request.return_value = {BTC.id: rows}
-        self.feed.accept(candle_message(rows[-10:]))
-        self.feed.accept(
-            book_message(bids=[[dec("98.4"), dec(100)]], asks=[[dec("98.5"), dec(100)]])
-        )
-        store = Store(":memory:")
-        self.addCleanup(store.close)
-        spot, jev = fake_kraken(), fake_jev()
-        spot.market_data = self.feed
-        spot.book, spot.candles = self.client.book, self.client.candles
-        spot.marks.side_effect = lambda pairs: {p.id: dec("98.4") for p in pairs}
-        engine = Engine(store, spot, jev, lambda *_: None)
-        await engine.initialize()
-        await engine.configure(
-            {**engine.settings, "strategy": "scalp", "order_size": "200", "max_exposure": "500"}
-        )
-        await engine.start()
-        await engine.tick()
-        self.assertTrue(engine.running, engine.last_error)
-        self.assertGreater(engine.balance(BTC.base), 0)
-        message = book_message(
-            kind="update", bids=[[dec(97), dec(100)]], asks=[[dec("97.1"), dec(100)]]
-        )
-        message["data"][0]["bids"].append({"price": dec("98.4"), "qty": 0})
-        message["data"][0]["asks"].append({"price": dec("98.5"), "qty": 0})
-        self.feed.accept(message)
-        spot.marks.side_effect = lambda pairs: {p.id: dec(97) for p in pairs}
-        await engine.tick()
-        self.assertTrue(engine.running, engine.last_error)
-        self.assertEqual(engine.balance(BTC.base), 0)
-        self.assertEqual([o["side"] for o in store.orders()], ["buy", "sell"])
-        self.assertEqual(self.client.request.await_count, 1)
-        self.assertEqual(self.client.request.call_args.args[0], "OHLC")
-        spot.add.assert_not_awaited()
-        spot.cancel.assert_not_awaited()
         jev.decide.assert_not_awaited()
 
     async def test_application_feed_scope_uses_saved_execution_markets_and_intervals(self):

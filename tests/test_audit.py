@@ -70,7 +70,13 @@ class AuditTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.stop()
         await self.engine.reset_paper()
         await self.engine.configure(
-            {**self.engine.settings, "strategy": "dca", "dca_amount": "10", "dca_count": 1}
+            {
+                **self.engine.settings,
+                "strategy": "twap",
+                "twap_quantity": "0.002",
+                "twap_limit": "11000",
+                "twap_slices": 2,
+            }
         )
         await self.engine.start()
         await self.engine.tick()

@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 
+from kairos import htf
 from kairos.domain import SafetyError, dec
 from kairos.fees import AccountFees
 from kairos.settings import DEFAULTS, load_settings, validate_settings
@@ -160,7 +161,7 @@ class FeeEngineTests(unittest.IsolatedAsyncioTestCase):
         for row in self.spot.candles.return_value:
             row[4] = "10000"
         await self.engine.start()
-        await self.engine.directional(BTC)
+        await htf.run(self.engine)
         costs = dec(self.engine.latest_decision["state"]["round_trip_cost_bps"])
         self.assertGreater(
             costs, dec(190)
@@ -170,28 +171,6 @@ class FeeEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dec(order["fee"]), dec(".16"))
         self.assertEqual(self.engine.balance("ZUSD"), dec("979.84"))
         self.spot.add.assert_not_awaited()
-
-    async def test_rebalance_uses_traded_market_rate_not_anchor_rate(self):
-        self.spot.fees.return_value = (
-            {BTC.id: dec(10), ETH.id: dec(40)},
-            {BTC.id: dec(20), ETH.id: dec(80)},
-        )
-        await self.engine.initialize()
-        await self.engine.configure(
-            {
-                **self.engine.settings,
-                "strategy": "rebalance",
-                "rebalance_targets": "BTC/USD=10,ETH/USD=90,CASH=0",
-            }
-        )
-        await self.engine.start()
-        await self.engine.tick()
-        self.assertTrue(self.engine.running, self.engine.last_error)
-        order = self.store.orders()[0]
-        self.assertEqual(order["pair"], ETH.id)
-        self.assertEqual(dec(order["fee_bps"]), dec(80))
-        self.assertLessEqual(dec(order["cost"]) + dec(order["fee"]), dec(100))
-        self.jev.decide.assert_not_awaited()
 
     async def test_unavailable_account_fees_allow_setup_but_block_paper_start(self):
         self.spot.fees.side_effect = SafetyError("Missing read key")

@@ -384,6 +384,33 @@ class OKXEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(writes), 2)
         self.assertTrue(writes[1][1].endswith("/cancel-order"))
 
+    async def test_startup_reconciles_a_legacy_resting_order_without_new_authority(self):
+        await self.engine.settle()
+        with self.assertRaisesRegex(SafetyError, "cash IOC"):
+            self.engine.write_guard("/api/v5/trade/order", {"ordType": "post_only"})
+        self.venue.defer = True
+        with (
+            patch.object(self.engine, "settle", AsyncMock()),
+            patch.object(self.engine, "confirm_spot", AsyncMock()),
+        ):
+            order = await self.engine.place(self.pair, "buy", dec(".0005"), dec(50000), self.book())
+        self.assertEqual(order["status"], "open")
+        # The persisted shape represents a resting order from a prior release.
+        order["maker"] = True
+        order["payload"]["ordType"] = "post_only"
+        self.venue.orders[order["txid"]]["ordType"] = "post_only"
+        self.store.save_order(order)
+        self.store.put("settings", self.engine.settings)
+        ledger = self.engine.ledger()
+        restarted = OKXEngine(self.store, self.client, None, lambda *_: None)
+        await restarted.initialize()
+        self.assertFalse(restarted.running or restarted.armed)
+        self.assertIsNone(restarted.last_error)
+        self.assertEqual(restarted.ledger(), ledger)
+        self.assertEqual(restarted.orders()[0]["status"], "canceled")
+        writes = [c[1].rsplit("/", 1)[-1] for c in self.venue.calls if c[0] == "POST"]
+        self.assertEqual(writes, ["order", "cancel-order"])
+
     async def test_temporary_reporting_lag_resolves_without_repair_or_duplicate_fee(self):
         self.venue.lag_reads = 3
         order = await self.engine.place(self.pair, "buy", dec(".0005"), dec(50000), self.book())

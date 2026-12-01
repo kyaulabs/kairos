@@ -346,6 +346,11 @@ async def authorize(e, preview_id, phrase):
             raise SafetyError(
                 "OKX requires the exact unused finite preview and its explicit confirmation"
             )
+        if proposal["kind"] == "strategy":
+            from kairos.okx_strategy import require_fibonacci
+
+            require_fibonacci(proposal.get("strategy"))
+            require_fibonacci(e.settings["strategy"])
         if proposal["kind"] == "twap" and e.settings["strategy"] != "twap":
             raise SafetyError("Finite TWAP authorization requires the saved TWAP strategy")
         if (
@@ -418,19 +423,13 @@ async def authorize(e, preview_id, phrase):
                 else "finite_twap"
             )
             await e.valuation(enforce=True)
-            e.resumed_run = None  # A new consent follows normal execution-revision rules.
+            e.permission()  # Stop or expiry can win during the last awaited valuation.
             e.ensure_run()
-            if proposal["kind"] in {"twap", "strategy"}:
+            if proposal["kind"] == "twap":
                 programs.prepare(e)
-            if proposal["kind"] == "strategy":
-                from kairos.okx_strategy import prepare_position
-
-                prepare_position(e)
+            elif proposal["kind"] == "strategy":
+                meta_strategy.arm(e)
             record(e, operation)
-            if e.restart_control:
-                from kairos import restart
-
-                restart.capture(e)
             if proposal["kind"] == "execution_cycle":
                 e.operation_task = asyncio.create_task(run(e, operation))
         except Exception as exc:

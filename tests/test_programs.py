@@ -23,7 +23,7 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
         self.kraken.marks.side_effect = lambda pairs: {pair.id: dec("99.95") for pair in pairs}
         self.engine = Engine(self.store, self.kraken, self.jev, lambda *_: None)
         await self.engine.initialize()
-        await self.configure("dca")
+        await self.configure("twap")
 
     async def configure(self, strategy, **values):
         await self.engine.configure(
@@ -56,7 +56,7 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
         self.engine = Engine(self.store, self.kraken, self.jev, lambda *_: None)
         await self.engine.initialize()
 
-    async def live(self, strategy="dca", **values):
+    async def live(self, strategy="twap", **values):
         await self.configure(strategy, live_budget="1000", **values)
         self.kraken.allow_live = True
         self.kraken.fees.return_value = (
@@ -154,14 +154,14 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_dca_has_no_inference_and_never_repeats_a_claimed_slot(self):
+    async def test_twap_has_no_inference_and_never_repeats_a_claimed_slot(self):
         await self.engine.start()
         identifier = self.program()["id"]
         await self.engine.tick()
         await self.engine.tick()
         self.assertEqual(len(self.engine.orders()), 1)
         self.assertEqual(self.engine.orders()[0]["program_id"], identifier)
-        self.assertLessEqual(dec(self.program()["spent_including_fees"]), 100)
+        self.assertLessEqual(dec(self.program()["spent_including_fees"]), dec("101.404"))
         self.jev.decide.assert_not_awaited()
         self.kraken.add.assert_not_awaited()
         self.kraken.cancel.assert_not_awaited()
@@ -183,8 +183,10 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
             await self.engine.start()
 
     async def test_completed_program_requires_explicit_rearm_without_resetting_holdings(self):
-        await self.configure("dca", dca_count=1)
+        await self.configure("twap", twap_slices=2, twap_duration_seconds=120)
         await self.engine.start()
+        await self.engine.tick()
+        self.advance(60)
         await self.engine.tick()
         old = self.program()["id"]
         balances = self.engine.ledger()
@@ -196,7 +198,7 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.program()["id"], old)
         self.assertEqual(self.program()["orders"], 0)
         await self.engine.tick()
-        self.assertEqual(len(self.engine.orders()), 2)
+        self.assertEqual(len(self.engine.orders()), 3)
 
     async def test_plan_changes_require_rearm_but_risk_edits_do_not_reset_progress(self):
         await self.engine.start()
@@ -207,14 +209,13 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.tick()
         self.assertEqual(len(self.engine.orders()), 1)
         await self.engine.stop()
-        await self.engine.configure({**self.engine.settings, "dca_count": 4})
+        await self.engine.configure({**self.engine.settings, "twap_quantity": "4"})
         with self.assertRaisesRegex(SafetyError, "settings changed"):
             await self.engine.start()
         self.assertTrue(self.program()["configuration_changed"])
 
     async def test_entire_parents_must_be_pre_funded_with_bot_allocations(self):
         for strategy, values in (
-            ("dca", {"dca_count": 11}),
             ("twap", {"twap_quantity": "11"}),
             ("twap", {"twap_side": "sell"}),
         ):
@@ -226,7 +227,7 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
         self.kraken.balances.assert_not_awaited()
         self.assertEqual(self.engine.balance(BTC.base), 0)
 
-    async def test_partial_dca_fill_does_not_increase_next_purchase(self):
+    async def test_partial_twap_fill_does_not_increase_next_slice(self):
         self.kraken.book.side_effect = lambda pair: book(pair, "99.9", "100", ".2")
         await self.engine.start()
         await self.engine.tick()
@@ -241,7 +242,7 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.orders()[1]["volume"], first["volume"])
 
     async def test_risk_or_spread_skip_consumes_slot_without_stopping_or_bypassing_caps(self):
-        await self.configure("dca", order_size="10", max_exposure="100")
+        await self.configure("twap", order_size="10", max_exposure="100")
         await self.engine.start()
         await self.engine.tick()
         self.assertTrue(self.engine.running)
@@ -294,7 +295,7 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(dec(self.engine.orders()[0]["price"]), 99)
         self.kraken.balances.assert_not_awaited()
 
-    async def test_live_dca_uses_persisted_intents_and_existing_ioc_guarded_path(self):
+    async def test_live_twap_uses_persisted_intents_and_existing_ioc_guarded_path(self):
         await self.live()
         await self.engine.tick()
         order = self.engine.orders()[0]
@@ -303,22 +304,8 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(params["cl_ord_id"], order["id"])
         self.assertNotIn("leverage", params)
         self.assertEqual(order["program_id"], self.program()["id"])
-        self.assertLessEqual(dec(order["cost"]) + dec(order["fee"]), 100)
+        self.assertLessEqual(dec(order["cost"]) + dec(order["fee"]), dec("101.404"))
         self.assertEqual(order["status"], "closed")
-        self.jev.decide.assert_not_awaited()
-
-    async def test_live_twap_and_basket_use_the_same_guarded_order_path(self):
-        for strategy in ("twap", "rebalance"):
-            with self.subTest(strategy=strategy):
-                await self.engine.stop()
-                await self.live(strategy)
-                await self.engine.tick()
-                order = self.engine.orders()[-1]
-                self.assertEqual(order["strategy"], strategy)
-                self.assertEqual(order["mode"], "trading")
-                self.assertEqual(order["program_id"], self.program()["id"])
-                self.assertEqual(self.kraken.add.call_args.args[0]["timeinforce"], "IOC")
-        self.kraken.fees.assert_any_await([BTC, ETH])
         self.jev.decide.assert_not_awaited()
 
     async def test_live_fee_increase_after_start_blocks_submission(self):
@@ -372,7 +359,7 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.program()["id"], paper)
         await self.engine.reset_paper()
         self.assertIsNone(self.program())
-        self.assertEqual(self.store.get("program:trading:dca")["id"], live)
+        self.assertEqual(self.store.get("program:trading:twap")["id"], live)
 
     async def test_stop_during_program_data_request_prevents_submission(self):
         entered, release = asyncio.Event(), asyncio.Event()
@@ -412,65 +399,6 @@ class ProgramTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(self.engine.orders(), [])
         self.kraken.add.assert_not_awaited()
-
-    async def test_rebalance_converges_with_cash_weight_and_does_not_churn_inside_band(self):
-        await self.configure("rebalance")
-        await self.engine.start()
-        await self.engine.tick()
-        self.assertEqual(self.engine.orders()[0]["pair"], BTC.id)
-        await self.engine.tick()
-        self.assertEqual(len(self.engine.orders()), 1)
-        self.advance(60)
-        await self.engine.tick()
-        self.assertEqual(self.engine.orders()[1]["pair"], ETH.id)
-        self.advance(60)
-        await self.engine.tick()
-        self.assertEqual(len(self.engine.orders()), 2)
-        self.assertIn("inside the drift band", self.program()["message"])
-        self.assertEqual(set(self.program()["filled_by_market"]), {BTC.id, ETH.id})
-        self.jev.decide.assert_not_awaited()
-
-    async def test_rebalance_sells_overweights_before_spending_confirmed_proceeds(self):
-        ledger = self.engine.ledger()
-        ledger["balances"] = {"ZUSD": "0", BTC.base: "10"}
-        self.store.put("ledger:dry-run", ledger)
-        await self.configure("rebalance")
-        await self.engine.start()
-        await self.engine.tick()
-        self.assertEqual(self.engine.orders()[0]["side"], "sell")
-        self.assertEqual(self.engine.balance(ETH.base), 0)
-        self.assertGreater(self.engine.balance("ZUSD"), 0)
-        self.advance(60)
-        await self.engine.tick()
-        self.assertEqual(self.engine.orders()[1]["side"], "buy")
-        self.assertGreater(self.engine.balance(ETH.base), 0)
-
-    async def test_rebalance_turnover_survives_rearm_and_resets_at_utc_day(self):
-        await self.configure("rebalance", rebalance_daily_turnover="100")
-        await self.engine.start()
-        await self.engine.tick()
-        await self.engine.stop()
-        await self.engine.reset_program("NEW STRATEGY RUN")
-        await self.engine.start()
-        await self.engine.tick()
-        self.assertEqual(len(self.engine.orders()), 1)
-        self.assertIn("turnover", self.program()["message"])
-        self.advance(86400)
-        await self.engine.tick()
-        self.assertEqual(len(self.engine.orders()), 2)
-
-    async def test_rebalance_does_not_value_or_sell_unlisted_holdings_as_basket_capital(self):
-        ledger = self.engine.ledger()
-        ledger["balances"][ETH.base] = "10"
-        self.store.put("ledger:dry-run", ledger)
-        await self.configure(
-            "rebalance", rebalance_targets="BTC/USD=50,CASH=50", max_exposure="10000"
-        )
-        await self.engine.start()
-        await self.engine.tick()
-        self.assertEqual(self.engine.balance(ETH.base), 10)
-        self.assertLessEqual(dec(self.engine.orders()[0]["cost"]), 500)
-        self.assertTrue(all(order["pair"] == BTC.id for order in self.engine.orders()))
 
     async def test_invalid_baskets_products_and_slice_precision_fail_before_any_write(self):
         for target in (

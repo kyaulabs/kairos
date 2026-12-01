@@ -347,7 +347,13 @@ class AccountRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_equity_clock_failure_cannot_reset_budget_with_only_account_success(self):
         await self.engine.stop()
         await self.engine.configure(
-            {**self.engine.settings, "strategy": "dca", "pair": "alpaca:AAPL"}
+            {
+                **self.engine.settings,
+                "strategy": "twap",
+                "pair": "alpaca:AAPL",
+                "twap_quantity": "2",
+                "twap_limit": "51",
+            }
         )
         await self.case.start()
         self.fail_read("/v2/clock")
@@ -364,7 +370,12 @@ class AccountRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_claimed_scheduled_slot_is_not_replayed_after_account_recovery(self):
         await self.engine.stop()
         await self.engine.configure(
-            {**self.engine.settings, "strategy": "dca", "dca_amount": "10", "dca_count": 1}
+            {
+                **self.engine.settings,
+                "strategy": "twap",
+                "twap_quantity": "0.2",
+                "twap_limit": "101",
+            }
         )
         await self.case.start()
         actual = self.engine.kraken.balances

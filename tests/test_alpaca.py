@@ -19,6 +19,7 @@ from kairos.settings import schema
 from kairos.store import Store
 from kairos.web import create_app
 from tests.helpers import RuleEngine, fake_jev, fake_kraken
+from tests.legacy_alpaca import QualificationFixtureEngine
 from tests.test_clients_web import Session
 
 
@@ -251,10 +252,18 @@ class AlpacaEngineTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.broker = PaperBroker()
         self.store = Store(":memory:")
-        self.engine = AlpacaEngine(self.store, self.broker.client, fake_jev(), lambda *_: None)
+        self.engine = QualificationFixtureEngine(
+            self.store, self.broker.client, fake_jev(), lambda *_: None
+        )
         await self.engine.initialize()
         await self.engine.configure(
-            {**self.engine.settings, "strategy": "dca", "dca_amount": "60", "dca_count": 1}
+            {
+                **self.engine.settings,
+                "strategy": "twap",
+                "twap_quantity": "2",
+                "twap_slices": 2,
+                "twap_limit": "101",
+            }
         )
 
     async def asyncTearDown(self):
@@ -486,7 +495,8 @@ class AlpacaEngineTests(unittest.IsolatedAsyncioTestCase):
             {
                 **self.engine.settings,
                 "pair": "alpaca:AAPL",
-                "dca_amount": "120",
+                "twap_quantity": "4",
+                "twap_limit": "51",
                 "order_size": "150",
                 "max_exposure": "200",
             }
@@ -495,6 +505,7 @@ class AlpacaEngineTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.tick()
         self.assertEqual(self.engine.balance("AAPL"), 2)
         await self.engine.stop()
+        await self.engine.reset_program("NEW STRATEGY RUN")
         await self.engine.configure(
             {
                 **self.engine.settings,

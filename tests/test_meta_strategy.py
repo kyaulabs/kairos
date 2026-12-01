@@ -15,7 +15,7 @@ from tests.test_meta_signals import rows
 
 class MetaExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.clock = patch("time.time", return_value=3000 * 900 + 3).start()
+        self.clock = patch("time.time", return_value=30000 * 900 + 3).start()
         self.addCleanup(patch.stopall)
         self.store = Store(":memory:")
         self.addCleanup(self.store.close)
@@ -28,7 +28,18 @@ class MetaExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.engine = Engine(self.store, self.client, self.jev, lambda *_: None)
         self.addAsyncCleanup(self.engine.htf_review.close)
         await self.engine.initialize()
-        await self.engine.configure({**self.engine.settings, "strategy": "vwap-meta"})
+        await self.engine.configure(
+            {
+                **self.engine.settings,
+                "strategy": "fib-meta",
+                "order_size": "300",
+                "reinvest_profits": False,
+                "fib_stop_pct": "1",
+                "fib_target_pct": "3",
+            }
+        )
+        # Admission itself has independent three-clock and native Demo coverage.
+        self.enterContext(patch.object(meta, "context_admission", return_value=True))
         original = MetaSignals.push
 
         def push(signals, row, now):
@@ -40,7 +51,7 @@ class MetaExecutionTests(unittest.IsolatedAsyncioTestCase):
                 dec(9900),
                 dec(10300),
                 {
-                    "selected_strategy": "vwap-pullback",
+                    "selected_strategy": "fib-ema",
                     "candidate_id": str(row[0]),
                     "armed_at": row[0],
                     "underlying_candidate_id": str(row[0]),
@@ -49,9 +60,10 @@ class MetaExecutionTests(unittest.IsolatedAsyncioTestCase):
 
         self.push = patch.object(MetaSignals, "push", push).start()
 
-    def candles(self, *_):
-        cutoff = int(time.time()) // 900 * 900
-        return [[cutoff - 300 * 900 + r[0], *r[1:]] for r in rows(300)]
+    def candles(self, _pair, minutes):
+        step = minutes * 60
+        cutoff = int(time.time()) // step * step
+        return [[cutoff - 300 * step + i * step, *r[1:]] for i, r in enumerate(rows(300))]
 
     async def enter(self):
         await self.engine.start()
@@ -66,10 +78,12 @@ class MetaExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_entry_once_shared_risk_identity_and_no_model_or_native_write(self):
         position = await self.enter()
         order = self.engine.orders()[0]
-        self.assertEqual(order["strategy"], "vwap-meta")
+        self.assertEqual(order["strategy"], "fib-meta")
         self.assertEqual(order["meta_id"], position["id"])
         self.assertEqual(order["protection"]["deadline"], position["deadline"])
-        self.assertEqual(position["deadline"], time.time() + meta.MAX_HOLD)
+        self.assertEqual(
+            position["deadline"], time.time() + self.engine.settings["fib_max_hold_seconds"]
+        )
         self.assertLessEqual(dec(order["risk_plan"]["requested_stop_risk"]), 10)
         self.assertEqual(
             meta.owned(self.engine, meta.snapshot(self.engine)), self.engine.balance(BTC.base)
@@ -100,14 +114,14 @@ class MetaExecutionTests(unittest.IsolatedAsyncioTestCase):
         position = await self.enter()
         deadline = position["deadline"]
         self.depth = "0.001"
-        self.bid, self.ask = "10301", "10302"
+        self.bid, self.ask = "10350", "10351"
         await self.engine.tick()
         self.assertEqual(meta.snapshot(self.engine)["position"]["exit_reason"], "Target")
         await self.engine.stop()
         with self.assertRaises(SafetyError):
             await self.engine.configure({**self.engine.settings, "meta_structure_minutes": 360})
         with self.assertRaises(SafetyError):
-            await self.engine.configure({**self.engine.settings, "strategy": "fib-meta"})
+            await self.engine.configure({**self.engine.settings, "strategy": "vwap-meta"})
         await self.engine.start()
         self.bid, self.ask = "9800", "9801"
         await self.engine.tick()
@@ -222,7 +236,7 @@ class MetaExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_risk_budget_reduces_with_equity_and_caps_at_initial(self):
         await self.engine.start()
-        setup = Setup("vwap-meta", 0, dec(10000), dec(9900), dec(10300), {})
+        setup = Setup("fib-meta", 0, dec(10000), dec(9900), dec(10300), {})
         for equity, budget in ((500, 5), (1000, 10), (2000, 10)):
             self.engine.equity, self.engine.exposure = str(equity), "0"
             qty, price, plan = meta.risk_plan(self.engine, BTC, book(BTC), setup)
@@ -234,13 +248,9 @@ class MetaExecutionTests(unittest.IsolatedAsyncioTestCase):
                 budget,
             )
             self.assertLessEqual(qty * price, 1000)
+        self.engine.settings["fib_target_pct"] = "0.01"
         with self.assertRaises(SafetyError):
-            meta.risk_plan(
-                self.engine,
-                BTC,
-                book(BTC),
-                Setup("vwap-meta", 0, dec(10000), dec(9999), dec(10001), {}),
-            )
+            meta.risk_plan(self.engine, BTC, book(BTC), setup)
 
     def test_settings_preserve_defaults_and_block_leverage_recovery_and_slow_cycles(self):
         self.assertEqual(DEFAULTS["strategy"], "htf")
