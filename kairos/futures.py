@@ -9,7 +9,6 @@ from kairos import htf, scalping
 from kairos.domain import BPS, TERMINAL, ZERO, SafetyError, dec, floor
 from kairos.futures_client import UnsettledFutures, timestamp
 from kairos.htf_review import check_intent, intent_deadline
-from kairos.strategies import limit_price
 
 
 def new_ledger(amount):
@@ -221,13 +220,11 @@ class FuturesDesk:
 
     def prepare_program(self, pair):
         settings = self.settings
-        side = (
-            settings["futures_dca_side"] if settings["strategy"] == "dca" else settings["twap_side"]
-        )
+        side = settings["twap_side"]
         quantity = self.position(pair)
         if settings["futures_reduce_only"]:
             if quantity * (1 if side == "buy" else -1) >= 0 or (
-                settings["strategy"] == "twap" and dec(settings["twap_quantity"]) > abs(quantity)
+                dec(settings["twap_quantity"]) > abs(quantity)
             ):
                 raise SafetyError(
                     "Pre-fund reduce-only Futures program with an opposing bot position"
@@ -237,15 +234,8 @@ class FuturesDesk:
             raise SafetyError(
                 "Close opposing Futures position or select reduce-only before a scheduled run"
             )
-        cap = (
-            dec(settings["dca_amount"]) * settings["dca_count"]
-            if settings["strategy"] == "dca"
-            else dec(settings["futures_parent_notional"])
-        )
-        if (
-            settings["strategy"] == "twap"
-            and dec(settings["twap_quantity"]) * dec(settings["twap_limit"]) > cap
-        ):
+        cap = dec(settings["futures_parent_notional"])
+        if dec(settings["twap_quantity"]) * dec(settings["twap_limit"]) > cap:
             raise SafetyError("TWAP quantity at its limit exceeds Futures parent notional cap")
         exposure = dec(self.engine.exposure)
         im, _ = self.margin_rates(pair, exposure + cap)
@@ -653,55 +643,3 @@ class FuturesDesk:
                 await self.settle(order, terminal=True)
         engine.event("order", order)
         return order
-
-    async def directional(self, pair):
-        engine = self.engine
-        if self.settings["strategy"] == "htf":
-            return await htf.run(engine)
-        maker = self.settings["strategy"] == "maker"
-        position = self.position(pair)
-        state = {
-            "strategy": self.settings["strategy"],
-            "symbol": pair.symbol,
-            "product": "futures",
-            "inventory": str(position),
-            "long_only": False,
-            "note": "USD linear perpetual; buys close shorts before opening longs, sells close longs before opening shorts. Funding and liquidation risk apply.",
-        }
-        book = await self.client.book(pair)
-        state.update(
-            mid=str(book.mid),
-            spread_bps=str(book.spread_bps),
-            maker_fee_bps=str(engine.fees.rate(pair, True)),
-            taker_fee_bps=str(engine.fees.rate(pair)),
-            equity=engine.equity,
-            leverage_cap=self.settings["futures_leverage"],
-        )
-        side = await engine.decision(state)
-        if not engine.running or side == "hold":
-            return
-        book = await self.client.book(pair)
-        price = limit_price(
-            book,
-            side,
-            self.settings["slippage_bps"],
-            maker_fee_bps=engine.fees.reserve(pair, True) if maker else None,
-        )
-        values, exposure = await self.valuation(True)
-        cap, maximum = engine.limits()
-        reducing = position * (1 if side == "buy" else -1) < 0
-        if reducing:
-            volume = min(abs(position), floor(cap / price, pair.lot))
-        else:
-            im, _ = self.margin_rates(pair, exposure + cap)
-            budget = min(
-                cap,
-                maximum - exposure,
-                max(ZERO, values["free"] - dec(self.ledger()["initial"]) * dec("0.2"))
-                / (im + 2 * engine.fees.reserve(pair) / BPS),
-            )
-            volume = floor(max(ZERO, budget) / price, pair.lot)
-        if volume < pair.minimum:
-            engine.event("skip", {"reason": "Futures collateral or notional cap below minimum"})
-            return
-        await self.place(pair, side, volume, price, book, maker)

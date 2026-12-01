@@ -405,7 +405,7 @@ class FuturesTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.store.orders()[-1]["liquidation"])
         self.client.request.assert_not_awaited()
 
-    async def test_htf_and_maker_use_futures_data_not_spot_execution(self):
+    async def test_legacy_offline_htf_uses_futures_data_not_spot_execution(self):
         await self.engine.start()
         await self.engine.tick()
         self.assertTrue(self.client.completed_candles.await_count)
@@ -413,15 +413,9 @@ class FuturesTests(unittest.IsolatedAsyncioTestCase):
         self.spot.book.assert_not_awaited()
         self.spot.add.assert_not_awaited()
         await self.engine.stop()
-        await self.engine.reset_paper()
-        await self.configure(strategy="maker")
-        await self.engine.start()
-        await self.engine.tick()
-        self.assertTrue(self.store.orders()[-1]["maker"])
-        self.assertEqual(self.store.orders()[-1]["product"], "futures")
 
-    async def test_dca_twap_namespace_parent_caps_and_restart_slot_identity(self):
-        for strategy in ("dca", "twap"):
+    async def test_twap_namespace_parent_caps_and_restart_slot_identity(self):
+        for strategy in ("twap",):
             await self.engine.stop()
             await self.engine.reset_paper()
             await self.configure(strategy=strategy)
@@ -443,7 +437,7 @@ class FuturesTests(unittest.IsolatedAsyncioTestCase):
         self.spot.add.assert_not_awaited()
 
     async def test_parent_requires_funding_and_reduce_only_opposing_position(self):
-        await self.configure(strategy="dca", dca_amount="1000", dca_count=100)
+        await self.configure(strategy="twap", futures_parent_notional="100000")
         with self.assertRaisesRegex(SafetyError, "Pre-fund"):
             await self.engine.start()
         await self.configure(strategy="twap", futures_reduce_only=True)
@@ -505,7 +499,7 @@ class FuturesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ambiguous_write_blocks_restart_and_cannot_be_rearmed(self):
         self.spot.allow_live = True
-        await self.configure(strategy="dca")
+        await self.configure(strategy="twap")
         await self.engine.set_mode("trading", "ENABLE LIVE FUTURES")
         original = self.client.request.side_effect
 
@@ -690,8 +684,8 @@ class FuturesTests(unittest.IsolatedAsyncioTestCase):
             len([c for c in self.client.request.call_args_list if c.args[0] == "sendorder"]), 1
         )
 
-    async def test_live_dca_uses_only_futures_with_durable_program_identity(self):
-        await self.configure(strategy="dca")
+    async def test_live_twap_uses_only_futures_with_durable_program_identity(self):
+        await self.configure(strategy="twap")
         self.spot.allow_live = True
         self.jev.key = ""
         await self.engine.set_mode("trading", "ENABLE LIVE FUTURES")
@@ -726,19 +720,6 @@ class FuturesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.orders()[-1]["strategy"], "htf")
         self.assertEqual(self.engine.latest_decision["state"]["product"], "futures")
         self.spot.add.assert_not_awaited()
-
-    async def test_live_maker_fill_is_reconciled_before_account_valuation(self):
-        await self.configure(strategy="maker")
-        self.spot.allow_live = True
-        await self.engine.set_mode("trading", "ENABLE LIVE FUTURES")
-        await self.engine.start()
-        await self.engine.tick()
-        self.assertIsNone(self.engine.last_error)
-        sent = next(
-            c.args[1] for c in self.client.request.call_args_list if c.args[0] == "sendorder"
-        )
-        self.assertEqual(sent["orderType"], "post")
-        self.assertEqual(self.store.orders()[-1]["status"], "closed")
 
     async def test_futures_mode_change_remains_paused_and_live_positions_block_paper_start(self):
         await self.engine.start()
