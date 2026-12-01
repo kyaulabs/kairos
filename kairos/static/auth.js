@@ -26,18 +26,41 @@
     input.value = ''; return value;
   }
   if ($('login')) {
+    let username;
+    function showPassword() {
+      $('heading').textContent = 'Enter your password';
+      $('key-recovery').hidden = true; $('status').textContent = '';
+      $('password-username').value = username;
+      $('password-login').hidden = false; $('password').focus();
+    }
+    async function begin(name) {
+      const options = await api('login/begin', {username:name});
+      username = name; $('identity').textContent = name;
+      $('login').hidden = true; $('next-step').hidden = false;
+      if (options.method === 'password') { showPassword(); return; }
+      $('heading').textContent = 'Use your security key';
+      $('status').textContent = 'Follow your browser’s security-key prompt.';
+      $('key-recovery').hidden = true;
+      try {
+        supported('parseRequestOptionsFromJSON');
+        const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey);
+        const assertion = await navigator.credentials.get({publicKey});
+        await api('key/finish', assertion.toJSON()); location.replace('/');
+      } catch (error) {
+        $('key-recovery').hidden = false; $('retry-key').focus(); throw error;
+      }
+    }
     $('login').addEventListener('submit', event => {
+      event.preventDefault(); act(() => begin($('username').value));
+    });
+    $('retry-key').addEventListener('click', () => act(() => begin(username)));
+    $('use-password').addEventListener('click', () => act(showPassword));
+    $('password-login').addEventListener('submit', event => {
       event.preventDefault(); act(async () => {
-        const value = $('password').value; $('password').value = '';
-        await api('password', {username:$('username').value, password:value}); location.replace('/');
+        const value = $('password').value; $('password').value = ''; $('password').focus();
+        await api('password', {username, password:value}); location.replace('/');
       });
     });
-    $('key-login').addEventListener('click', () => act(async () => {
-      supported('parseRequestOptionsFromJSON');
-      const {publicKey} = await api('key/begin', {});
-      const assertion = await navigator.credentials.get({publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(publicKey)});
-      await api('key/finish', assertion.toJSON()); location.replace('/');
-    }));
     return;
   }
   async function refresh() {

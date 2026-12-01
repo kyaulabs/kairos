@@ -38,6 +38,7 @@
       catch { preference = normalize(DashboardPreferences.get(key, null)); apply(); status.textContent = 'Appearance save was not confirmed. Review the server preference warning.'; }
     }
     const toggle = document.getElementById('appearance-theme');
+    if (!toggle) return; // Account uses the desk theme without an appearance menu.
     const menu = document.getElementById('appearance-menu');
     const accent = document.getElementById('appearance-accent');
     let holdTimer, touchStart, suppressClick = false;
