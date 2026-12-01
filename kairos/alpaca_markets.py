@@ -6,7 +6,6 @@ from zoneinfo import ZoneInfo
 
 from kairos.alpaca import iso, timestamp
 from kairos.domain import SafetyError, dec
-from kairos.programs import STRATEGIES
 from kairos.retail import quote_turnover
 
 ACCOUNT_SOURCES = {
@@ -139,9 +138,7 @@ class AlpacaMarkets:
                 "chart_volume_unit": "shares" if self.spot.is_equity(pair) else "base asset",
                 "execution_reason": "",
                 "price_label": "IEX mid quote" if self.spot.is_equity(pair) else "mid quote",
-                "supported_strategies": sorted(STRATEGIES)
-                if self.spot.is_equity(pair)
-                else ["htf", "maker", "scalp", *sorted(STRATEGIES)],
+                "supported_strategies": ["twap"],
             }
             for key, pair in self.spot.pairs.items()
         }

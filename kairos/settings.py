@@ -48,6 +48,17 @@ STRATEGIES = {
     "rebalance": {"label": "Threshold rebalancing", "products": ("spot",), "scheduled": True},
 }
 SCHEDULED_STRATEGIES = frozenset(key for key, row in STRATEGIES.items() if row["scheduled"])
+# Keep legacy IDs and settings readable; this is admission, not a store migration.
+NEW_RUN_STRATEGIES = frozenset({"fib-meta", "twap"})
+
+
+def require_new_run(strategy):
+    if strategy not in NEW_RUN_STRATEGIES:
+        if strategy in STRATEGIES:
+            raise SafetyError(
+                f"{STRATEGIES[strategy]['label']} is retired. Select and save a supported strategy to start a new run."
+            )
+        raise SafetyError("Unsupported strategy")
 
 
 def setting(default, bounds=None, *, choices=None, **metadata):
@@ -208,11 +219,18 @@ DEFAULTS = {key: field["default"] for key, field in FIELDS.items()}
 
 
 def schema():
+    fields = {
+        key: {k: v for k, v in field.items() if k != "migrate"} for key, field in FIELDS.items()
+    }
+    fields["strategy"]["choices"] = {
+        key: row["label"] for key, row in STRATEGIES.items() if key in NEW_RUN_STRATEGIES
+    }
     return {
-        "fields": {
-            key: {k: v for k, v in field.items() if k != "migrate"} for key, field in FIELDS.items()
+        "fields": fields,
+        "strategies": {
+            key: {**row, "retired": key not in NEW_RUN_STRATEGIES}
+            for key, row in STRATEGIES.items()
         },
-        "strategies": STRATEGIES,
     }
 
 

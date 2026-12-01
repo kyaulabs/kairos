@@ -34,8 +34,7 @@ function fixture(saved = defaults) {
 }
 
 test('scalping exposes paper rules without editing the saved HTF interval or requesting model confidence', () => {
-  const {inputs, view, values} = fixture();
-  inputs.strategy.value = 'scalp'; view.update();
+  const {inputs, view, values} = fixture({...defaults, strategy: 'scalp'});
   assert.equal(schema.strategies.scalp.paper_only, true);
   assert.equal(schema.strategies.scalp.deterministic, true);
   assert.equal(inputs.scalp_window.disabled, false);
@@ -56,17 +55,15 @@ test('multi-bar HTF hides unused model confidence without changing the saved val
   assert.equal(inputs.min_confidence.disabled,false);
 });
 
-test('market capabilities prevent equity HTF drafts but permit whole-share scheduled strategies', () => {
-  const {inputs, view} = fixture();
-  inputs.pair.value = 'alpaca:AAPL';
-  view.markets.set('alpaca:AAPL', {supported_strategies: ['dca', 'twap', 'rebalance']});
+test('market capabilities disable Fibonacci on a TWAP-only instrument', () => {
+  const {inputs, view} = fixture({...defaults, strategy: 'fib-meta'});
+  inputs.pair.value = 'okx-demo:BTC-USD:USDC';
+  view.markets.set(inputs.pair.value, {supported_strategies: ['twap']});
   view.update();
-  assert.equal(inputs.strategy.options.find(o => o.value === 'htf').disabled, true);
+  assert.equal(inputs.strategy.options.find(o => o.value === 'fib-meta').disabled, true);
   assert.match(inputs.strategy.error, /market/);
   inputs.strategy.value = 'twap'; view.update();
   assert.equal(inputs.strategy.error, '');
-  inputs.pair.value = 'alpaca:BTC/USD'; view.update();
-  assert.equal(inputs.strategy.options.find(o => o.value === 'htf').disabled, false);
 });
 
 test('server bounds, choices and types drive the form and saved payload', () => {
@@ -131,11 +128,12 @@ test('strategy applicability hides irrelevant controls and keeps TWAP price expl
   assert.equal(inputs.futures_parent_notional.disabled, false);
   assert.equal(inputs.futures_dca_side.disabled, true);
   assert.equal(inputs.futures_reduce_only.disabled, false);
-  inputs.strategy.value = 'dca'; view.update();
-  assert.equal(inputs.futures_dca_side.disabled, false);
+  inputs.product.value = 'spot';
+  inputs.strategy.value = 'fib-meta'; view.update();
+  assert.equal(inputs.futures_dca_side.disabled, true);
   assert.equal(inputs.futures_parent_notional.disabled, true);
   assert.equal(twap.hidden, true);
-  assert.equal(values().twap_limit, '0'); // Hidden unsaved TWAP draft is not submitted by DCA.
+  assert.equal(values().twap_limit, '0'); // Hidden unsaved TWAP draft is not submitted by Fibonacci.
 });
 
 test('an incompatible recovery switch stays visible until explicitly turned off', () => {
@@ -151,16 +149,21 @@ test('an incompatible recovery switch stays visible until explicitly turned off'
   assert.equal(values().recover_initial, false);
 });
 
-test('unsupported strategies remain labeled and require an explicit supported choice', () => {
-  const {inputs, view} = fixture({...defaults, strategy: 'rebalance'});
-  inputs.product.value = 'futures'; view.update();
+test('only Fibonacci and TWAP are selectable; show the saved retired ID without replacing it', () => {
+  const saved = {...defaults, strategy: 'rebalance'};
+  const {inputs, view, values} = fixture(saved);
+  const options = () => inputs.strategy.options.map(o => o.value);
+  assert.deepEqual(options(), ['fib-meta', 'twap', 'rebalance']);
   assert.equal(inputs.strategy.value, 'rebalance');
-  assert.match(inputs.strategy.error, /supported/);
-  const option = inputs.strategy.options.find(option => option.value === 'rebalance');
+  assert.equal(values().strategy, 'rebalance');
+  assert.match(inputs.strategy.error, /retired/);
+  const option = inputs.strategy.options.find(o => o.value === 'rebalance');
   assert.equal(option.disabled, true);
-  assert.match(option.textContent, /unavailable/);
-  inputs.strategy.value = 'maker'; view.update();
+  assert.match(option.textContent, /retired/);
+  inputs.strategy.value = 'twap'; view.update();
   assert.equal(inputs.strategy.error, '');
+  view.load({...saved, strategy: 'twap', twap_limit: '501.25'});
+  assert.deepEqual(options(), ['fib-meta', 'twap']);
 });
 
 test('snapshot rendering does not replace drafts, but an explicit load restores saved values', () => {

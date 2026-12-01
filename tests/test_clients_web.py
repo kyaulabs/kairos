@@ -289,7 +289,8 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         bad = await self.client.get("/api/markets?ids=missing")
         self.assertEqual(bad.status, 409)
 
-    async def test_restart_is_csrf_confirmed_and_does_not_reset_or_arm(self):
+    async def test_restart_is_csrf_confirmed_and_preserves_holdings(self):
+        self.engine.settings.update(strategy="twap", twap_limit="100000")
         self.engine.last_error = "Execution candles are stale or incomplete"
         ledger = self.engine.ledger()
         response = await self.client.post("/api/restart", json={"confirmation": "RESTART ENGINE"})
@@ -333,9 +334,14 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             await response.read()
 
-    async def test_scalping_api_is_paper_only_and_needs_no_model_key(self):
+    async def test_fibonacci_api_is_paper_only_and_needs_no_model_key(self):
         self.engine.jev.key = ""
-        settings = {**self.engine.settings, "strategy": "scalp"}
+        settings = {
+            **self.engine.settings,
+            "strategy": "fib-meta",
+            "fib_stop_pct": "2",
+            "fib_target_pct": "4",
+        }
         response = await self.client.post("/api/settings", json=settings, headers=self.headers())
         self.assertEqual(response.status, 200)
         response = await self.client.post("/api/start", json={}, headers=self.headers())
@@ -348,7 +354,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             headers=self.headers(),
         )
         self.assertEqual(response.status, 409)
-        self.assertIn("paper-only", (await response.json())["error"])
+        self.assertIn("paper/demo-only", (await response.json())["error"])
         self.engine.mode = "trading"
         response = await self.client.post("/api/settings", json=settings, headers=self.headers())
         self.assertEqual(response.status, 409)
@@ -416,7 +422,38 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 403)
             self.assertFalse(self.engine.running)
 
+    async def test_retired_settings_load_without_rewriting_and_cannot_start(self):
+        saved = self.engine.settings.copy()
+        self.store.put("settings", saved)
+        ledger = self.engine.ledger()
+        response = await self.client.get("/api/state")
+        self.assertEqual((await response.json())["settings"], saved)
+        for action, body in (
+            ("start", {}),
+            ("restart", {"confirmation": "RESTART ENGINE"}),
+            ("reset-program", {"confirmation": "NEW STRATEGY RUN"}),
+        ):
+            response = await self.client.post(f"/api/{action}", json=body, headers=self.headers())
+            self.assertEqual(response.status, 409)
+            self.assertIn("retired", (await response.json())["error"])
+        for name in ("htf", "maker", "scalp", "vwap-meta", "arbitrage", "dca", "rebalance"):
+            response = await self.client.post(
+                "/api/settings", json={**saved, "strategy": name}, headers=self.headers()
+            )
+            self.assertEqual(response.status, 409)
+            self.assertIn("retired", (await response.json())["error"])
+        self.assertFalse(self.engine.running)
+        self.assertEqual(self.store.get("settings"), saved)
+        self.assertEqual(self.engine.ledger(), ledger)
+        self.assertEqual(self.engine.orders(), [])
+        self.engine.kraken.add.assert_not_awaited()
+        self.engine.jev.decide.assert_not_awaited()
+        self.assertEqual(
+            (await self.client.post("/api/stop", json={}, headers=self.headers())).status, 200
+        )
+
     async def test_start_stop_api(self):
+        self.engine.settings.update(strategy="twap", twap_limit="100000")
         response = await self.client.post("/api/start", json={}, headers=self.headers())
         self.assertEqual(response.status, 200)
         self.assertTrue(self.engine.running)
@@ -434,12 +471,24 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.engine.kraken.add.assert_not_awaited()
 
     async def test_program_api_requires_csrf_confirmation_and_preserves_holdings(self):
+        now = self.engine.clock()
+        self.enterContext(patch("kairos.programs.time.time", side_effect=lambda: now))
         await self.engine.configure(
-            {**self.engine.settings, "strategy": "dca", "dca_count": 1, "dca_amount": "25"}
+            {
+                **self.engine.settings,
+                "strategy": "twap",
+                "twap_quantity": "0.002",
+                "twap_limit": "100000",
+                "twap_slices": 2,
+                "twap_duration_seconds": 120,
+            }
         )
         response = await self.client.post("/api/start", json={}, headers=self.headers())
         self.assertEqual(response.status, 200)
         await self.engine.tick()
+        now += 60
+        await self.engine.tick()
+        self.assertGreater(len(self.engine.orders()), 0)
         before = self.engine.ledger()
         response = await self.client.post("/api/start", json={}, headers=self.headers())
         self.assertEqual(response.status, 409)
@@ -561,7 +610,9 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/api/pairs")
         self.assertEqual({row["id"] for row in await response.json()}, {BTC.id, ETH.id, CROSS.id})
         response = await self.client.post(
-            "/api/settings", json={**self.engine.settings, "pair": CROSS.id}, headers=self.headers()
+            "/api/settings",
+            json={**self.engine.settings, "strategy": "twap", "twap_limit": "1", "pair": CROSS.id},
+            headers=self.headers(),
         )
         self.assertEqual(response.status, 409)
         self.assertIn("quote currency", (await response.json())["error"])

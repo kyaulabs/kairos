@@ -1,9 +1,10 @@
 # VWAP and Fibonacci metas
 
-`vwap-meta` and `fib-meta` are deterministic, long-only cash strategies for Kraken
-Dry-run and explicitly authorized, finite OKX Demo runs. They are unavailable on
-Alpaca, margin, Futures and live execution. Adding or selecting them does not
-start trading or change the default HTF strategy. Jev is not used.
+`fib-meta` is a deterministic, long-only cash strategy for Kraken Dry-run and
+explicitly authorized, finite OKX Demo runs. It is unavailable on Alpaca, margin,
+Futures and live execution. Saving it does not start trading. Jev is not used.
+`vwap-meta` is retired from new runs; its saved settings, variant definitions and
+historical results remain available for review.
 
 VWAP priority is pullback, reclaim, anchored VWAP, then reversion. Fibonacci
 priority is confluence, EMA pullback, extension, then sweep. Every child advances

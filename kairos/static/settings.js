@@ -29,6 +29,10 @@ class SettingsForm {
     return (!field.products || field.products.includes(values.product)) && (!field.strategies || field.strategies.includes(values.strategy));
   }
   load(saved) {
+    const choices = {...this.schema.fields.strategy.choices};
+    const definition = this.schema.strategies[saved.strategy];
+    if (definition && !Object.hasOwn(choices, saved.strategy)) choices[saved.strategy] = definition.label;
+    SettingsForm.choices(this.form.elements.namedItem('strategy'), choices, saved.strategy);
     for (const [name, field] of Object.entries(this.schema.fields)) {
       if (field.editable === false) continue;
       const input = this.form.elements.namedItem(name), value = saved[name];
@@ -58,10 +62,12 @@ class SettingsForm {
     const supported = this.markets.get(this.form.elements.namedItem('pair')?.value)?.supported_strategies;
     for (const option of strategy.options) {
       const definition = this.schema.strategies[option.value];
-      option.disabled = !definition.products.includes(values.product) || !!supported && !supported.includes(option.value);
-      option.textContent = definition.label + (option.disabled ? ' · unavailable for this market/product' : '');
+      option.disabled = definition.retired || !definition.products.includes(values.product) || !!supported && !supported.includes(option.value);
+      option.textContent = definition.label + (definition.retired ? ' · retired' : option.disabled ? ' · unavailable for this market/product' : '');
     }
-    strategy.setCustomValidity(this.schema.strategies[values.strategy]?.products.includes(values.product) && (!supported || supported.includes(values.strategy)) ? '' : 'Choose a strategy supported by this product and market.');
+    const definition = this.schema.strategies[values.strategy];
+    strategy.setCustomValidity(definition?.retired ? 'This saved strategy is retired. Choose a supported strategy before saving.' :
+      definition?.products.includes(values.product) && (!supported || supported.includes(values.strategy)) ? '' : 'Choose a strategy supported by this product and market.');
   }
   values(saved) {
     const values = {...saved};
