@@ -29,7 +29,7 @@ from kairos.okx_markets import ACCOUNT_SOURCES as OKX_ACCOUNT_SOURCES
 from kairos.okx_markets import OKXMarkets
 from kairos.operations import DiscordAlerts
 from kairos.retail import RetailMarkets, usd_volume
-from kairos.settings import schema
+from kairos.settings import require_new_run, schema
 from kairos.store import Store, encode
 
 STATIC = Path(__file__).parent / "static"
@@ -214,9 +214,6 @@ async def settings_schema(request):
             for k, v in contract["strategies"].items()
             if k not in {"arbitrage", "vwap-meta", "fib-meta"}
         }
-        contract["fields"]["strategy"]["choices"] = {
-            k: v["label"] for k, v in contract["strategies"].items()
-        }
         contract["fields"]["product"]["choices"] = {"spot": "Spot · crypto / US stocks / ETFs"}
         for key in ("live_budget", "recover_initial", "recovery_check_seconds"):
             contract["fields"][key]["products"] = ["unavailable"]
@@ -257,6 +254,12 @@ async def settings_schema(request):
             "pullback-v1": "Legacy pullback · experimental"
         }
         contract["fields"]["api_auto_recovery"]["products"] = ["unavailable"]
+    choices = contract["fields"]["strategy"]["choices"]
+    contract["fields"]["strategy"]["choices"] = {
+        name: label
+        for name, label in choices.items()
+        if contract["strategies"].get(name, {}).get("products")
+    }
     return web.json_response(contract)
 
 
@@ -432,20 +435,42 @@ async def command(request):
         from kairos import okx_cycle
 
         if action == "okx-preview":
+            if isinstance(data, dict) and data.get("kind") == "strategy":
+                require_new_run(engine.settings["strategy"])
+                if engine.settings["strategy"] != "fib-meta":
+                    raise SafetyError(
+                        "Save Fibonacci Meta for a Demo strategy preview; TWAP has its own preview"
+                    )
             proposal = await okx_cycle.preview(engine, data)
             request.app["feed_restart"].set()
             return web.json_response({"preview": proposal, "state": engine.snapshot()})
         if set(data) != {"preview_id", "confirmation"}:
             raise SafetyError("Authorize the exact saved OKX preview, not replacement parameters")
+        proposal = engine.store.get("okx-preview:" + str(data["preview_id"]))
+        if proposal and proposal["kind"] == "strategy":
+            require_new_run(proposal.get("strategy"))
+            require_new_run(engine.settings["strategy"])
+            if proposal["strategy"] != "fib-meta" or engine.settings["strategy"] != "fib-meta":
+                raise SafetyError(
+                    "Authorize Fibonacci Meta using its Demo preview; TWAP has separate consent"
+                )
         await okx_cycle.authorize(engine, data["preview_id"], data["confirmation"])
     elif action == "settings":
+        if isinstance(data, dict) and "strategy" in data:
+            require_new_run(data["strategy"])
         await engine.configure(data)
         request.app["feed_restart"].set()
     elif action == "mode":
+        if engine.running:
+            require_new_run(engine.settings["strategy"])
         await engine.set_mode(data["mode"], data.get("confirmation"))
     elif action == "start":
+        require_new_run(engine.settings["strategy"])
         await engine.start(confirmation=data.get("confirmation"))
     elif action == "restart":
+        # OKX Restart restarts feeds/reconciliation, not a strategy run.
+        if not isinstance(engine, OKXEngine):
+            require_new_run(engine.settings["strategy"])
         await engine.start(restart=True, confirmation=data.get("confirmation"))
         request.app["feed_restart"].set()
     elif action == "stop":
@@ -478,6 +503,7 @@ async def command(request):
     elif action == "qualify-paper":
         if not isinstance(engine, AlpacaEngine):
             raise SafetyError("Execution qualification is Alpaca paper only")
+        require_new_run("htf")  # This qualification opens a new HTF test holding.
         await engine.qualify_paper(data.get("confirmation"), data.get("previous_qualification_id"))
     elif action == "qualify-exit":
         if not isinstance(engine, AlpacaEngine):
@@ -492,6 +518,7 @@ async def command(request):
     elif action == "reset-paper":
         await engine.reset_paper()
     elif action == "reset-program":
+        require_new_run(engine.settings["strategy"])
         await engine.reset_program(data.get("confirmation"))
     elif action == "close-futures":
         await engine.close_futures(data.get("confirmation"))

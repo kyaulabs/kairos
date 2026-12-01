@@ -10,6 +10,7 @@ import stat
 import time
 from pathlib import Path
 
+from kairos import settings
 from kairos.domain import SafetyError
 
 CHECKPOINT = "restart-checkpoint"
@@ -121,6 +122,7 @@ def eligible(engine, scope):
         and engine.client.environment == "demo"
         and scope.get("kind") == "strategy"
         and scope.get("strategy") == "htf"
+        and scope["strategy"] in settings.NEW_RUN_STRATEGIES
         and scope.get("protocol")
         == "okx-demo-bounded-strategies-v1; separate from the frozen Alpaca trial"
     )
@@ -154,6 +156,8 @@ def capture(engine):
 
 def validate(engine, checkpoint):
     scope = checkpoint.get("scope") if isinstance(checkpoint, dict) else None
+    if isinstance(scope, dict) and scope.get("kind") == "strategy":
+        settings.require_new_run(scope.get("strategy"))
     if not eligible(engine, scope) or checkpoint.get("format") != 1:
         raise SafetyError("This trading mode has no restart recovery contract; remain paused")
     monotonic = checkpoint.get("monotonic_deadline")

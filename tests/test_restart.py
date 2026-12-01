@@ -67,6 +67,12 @@ class NativeRestartTests(unittest.IsolatedAsyncioTestCase):
         self.engine.restart_control = self.control
         self.engine.settings.update(strategy="htf", htf_policy="multibar-v2")
         self.store.put("settings", self.engine.settings)
+        # Exercise the legacy recovery contract with pre-retirement admission.
+        self.pre_retirement = patch.object(
+            restart.settings, "NEW_RUN_STRATEGIES", restart.settings.NEW_RUN_STRATEGIES | {"htf"}
+        )
+        self.pre_retirement.start()
+        self.addCleanup(self.pre_retirement.stop)
         await self.authorize(duration_seconds=3600)
 
     def new_engine(self):
@@ -75,6 +81,25 @@ class NativeRestartTests(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(engine.htf_review.close)
         return engine
+
+    async def test_deployed_retirement_does_not_resume_an_old_eligible_checkpoint(self):
+        self.assertIsNotNone(self.store.get(restart.CHECKPOINT))
+        settings, ledger = self.engine.settings.copy(), self.engine.ledger()
+        original = self.store.get("okx-operation")
+        self.pre_retirement.stop()
+        resumed = self.new_engine()
+        await resumed.initialize()
+        self.assertFalse(resumed.running or resumed.armed)
+        self.assertIsNone(resumed.authorization)
+        self.assertIsNone(self.store.get(restart.CHECKPOINT))
+        interrupted = self.store.get("okx-operation")
+        self.assertEqual(interrupted["status"], "interrupted")
+        self.assertIn("retired", interrupted["message"])
+        self.assertEqual(interrupted["id"], original["id"])
+        self.assertEqual(interrupted["deadline"], original["deadline"])
+        self.assertEqual(resumed.ledger(), ledger)
+        self.assertEqual(resumed.settings, settings)
+        self.assertEqual(self.posts(), [])
 
     async def test_resume_retains_both_clocks_run_ownership_attempts_and_exit_plan(self):
         scope = copy.deepcopy(self.engine.authorization)

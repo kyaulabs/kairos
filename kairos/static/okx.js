@@ -1,6 +1,11 @@
 /* Explicit finite-run consent only. No credentials or client-side monetary arithmetic. */
 class OKXOperations {
   static enabled(state) { return ['okx', 'okx-demo'].includes(state?.exchange); }
+  available(kind) {
+    if (kind === 'execution_cycle') return !['fib-meta', 'vwap-meta'].includes(this.state?.settings?.strategy);
+    if (kind === 'twap') return this.state?.settings?.strategy === 'twap';
+    return kind === 'strategy' && this.state?.environment === 'demo' && this.state.settings?.strategy === 'fib-meta';
+  }
   constructor(request, render, message) {
     this.request = request; this.renderState = render; this.message = message;
     this.$ = id => document.getElementById(`okx-${id}`);
@@ -42,17 +47,18 @@ class OKXOperations {
     const locked = this.pending || Boolean(this.state?.running);
     for (const input of this.$('inputs').querySelectorAll('input, select')) input.disabled = locked;
     this.$('confirmation').disabled = locked;
-    this.$('open').disabled = locked || !this.connected;
+    this.$('open').disabled = locked || !this.connected || !this.available('execution_cycle');
+    this.$('open').title = this.available('execution_cycle') ? '' : 'Select and save TWAP to preview an execution diagnostic; Meta positions require their own authorization.';
     const cycle = this.$('kind').value === 'execution_cycle';
     const strategy = this.$('kind').value === 'strategy';
     for (const label of this.dialog.querySelectorAll('[data-okx-cycle]')) label.hidden = !cycle;
     for (const label of this.dialog.querySelectorAll('[data-okx-budget]')) label.hidden = !cycle && !strategy;
     for (const label of this.dialog.querySelectorAll('[data-okx-strategy]')) label.hidden = !strategy;
     this.$('duration').max = strategy ? '86400' : '900';
-    for (const option of this.$('kind').children) if (option.value === 'strategy') option.disabled = this.state?.environment !== 'demo';
+    for (const option of this.$('kind').children) option.disabled = !this.available(option.value);
     this.$('allowance-label').hidden = !cycle || this.state?.environment !== 'demo';
-    this.$('preview').disabled = this.pending || !this.connected || this.state?.running;
-    this.$('authorize').disabled = this.pending || !this.connected || this.state?.running || !this.proposal?.write_gate || this.$('confirmation').value !== this.proposal?.confirmation || Date.now()/1000 >= (this.proposal?.expires_at || 0);
+    this.$('preview').disabled = locked || !this.connected || !this.available(this.$('kind').value);
+    this.$('authorize').disabled = locked || !this.connected || !this.available(this.proposal?.kind) || !this.proposal?.write_gate || this.$('confirmation').value !== this.proposal?.confirmation || Date.now()/1000 >= (this.proposal?.expires_at || 0);
     this.$('dialog-stop').disabled = !this.connected;
   }
   render(state, connected) {
@@ -67,7 +73,7 @@ class OKXOperations {
     this.buttons();
   }
   open(kind) {
-    if (!OKXOperations.enabled(this.state) || this.pending) return;
+    if (!OKXOperations.enabled(this.state) || this.pending || !this.available(kind)) return;
     this.$('kind').value = kind;
     if (!this.$('pair').value) this.$('pair').value = this.state.settings.pair;
     if (this.state.ledger) this.$('allocation').value = this.state.ledger.initial;
@@ -84,7 +90,7 @@ class OKXOperations {
     }
     const cycle = this.$('kind').value === 'execution_cycle';
     const kind = this.$('kind').value;
-    if (kind === 'strategy' && this.state.environment !== 'demo') { this.$('status').textContent = 'Strategy testing requires OKX Demo.'; return; }
+    if (!this.available(kind)) { this.$('status').textContent = kind === 'execution_cycle' ? 'Execution diagnostics are unavailable with a Meta strategy selected.' : 'Fibonacci requires saved Fibonacci settings on OKX Demo. Finite TWAP requires saved TWAP settings.'; return; }
     const body = {kind, pair: this.$('pair').value, allocation: this.$('allocation').value};
     if (cycle) Object.assign(body, {budget: this.$('budget').value, buy_ceiling: this.$('buy').value, sell_floor: this.$('sell').value, max_exit_attempts: Number(this.$('exits').value), duration_seconds: Number(this.$('duration').value), demo_fee_allowance_bps: this.state.environment === 'demo' ? this.$('allowance').value : null});
     if (kind === 'strategy') Object.assign(body, {budget: this.$('budget').value, buy_ceiling: this.$('buy').value, sell_floor: this.$('sell').value, max_orders: Number(this.$('max-orders').value), duration_seconds: Number(this.$('duration').value)});
