@@ -2,7 +2,7 @@
 
 import uuid
 
-from kairos import meta_strategy
+from kairos import demo_week, meta_strategy
 from kairos.domain import BPS, ZERO, SafetyError, dec
 from kairos.okx_engine import fingerprint
 from kairos.settings import require_new_run
@@ -42,9 +42,14 @@ async def preview(e, values):
         "max_orders",
         "buy_ceiling",
         "sell_floor",
+        "ai_week",
     }
     if set(values) - allowed:
         raise SafetyError("Unknown demo strategy authorization fields")
+    weekly = values.get("ai_week", False)
+    if type(weekly) is not bool:
+        raise SafetyError("Invalid AI week option")
+    policy = demo_week.terms() if weekly else None
     async with e.lock:
         idle(e)
         generation = e.stop_generation
@@ -95,19 +100,25 @@ async def preview(e, values):
             raise SafetyError(
                 "Demo allocation exceeds available funds or changes an existing binding"
             )
-        duration = values.get("duration_seconds", 3600)
+        if weekly:
+            demo_week.validate_start(e, pair, allocation)
+            if e.settings["fib_max_hold_seconds"] >= demo_week.SECONDS:
+                raise SafetyError("AI week holding period leaves no eligible entry window")
+        duration = values.get("duration_seconds", demo_week.SECONDS if weekly else 3600)
         count = values.get("max_orders", 4)
         if (
             type(duration) is not int
-            or not 30 <= duration <= 86400
+            or not (duration == demo_week.SECONDS if weekly else 30 <= duration <= 86400)
             or type(count) is not int
-            or not 1 <= count <= 100
+            or not (2 if weekly else 1) <= count <= 100
         ):
             raise SafetyError(
-                "Demo strategy requires 30–86400 seconds and 1–100 total order attempts"
+                "Demo strategy requires 30–86400 seconds (exactly seven days for AI week) and 1–100 attempts (at least two for AI week)"
             )
         budget = dec(values.get("budget", e.settings["order_size"]))
-        if not ZERO < budget <= min(allocation, dec(e.settings["max_exposure"])):
+        # Weekly turnover is cumulative, not added cash or permission to borrow.
+        budget_limit = 1000 if weekly else min(allocation, dec(e.settings["max_exposure"]))
+        if not ZERO < budget <= budget_limit:
             raise SafetyError(
                 "Demo strategy starting-currency budget exceeds allocation/exposure bounds"
             )
@@ -187,7 +198,8 @@ async def preview(e, values):
             "fee_source": e.planning_source,
             "write_gate": e.client.allow_writes,
             "claimed": False,
-            "confirmation": confirmation(e, "strategy"),
+            "confirmation": demo_week.PHRASE if weekly else confirmation(e, "strategy"),
+            **({"ai_week": policy} if weekly else {}),
             "meta_terms": meta_strategy.configuration(e),
             "legacy_dust": legacy_dust,
             "program_terms": None,
@@ -196,6 +208,11 @@ async def preview(e, values):
             "execution_policy": "Cash IOC only. Fresh books, fees and settled ownership are required. No catch-up or automatic rearming. Absolute price bounds also constrain bot-managed protective exits; holdings can remain after permission ends.",
             "budget_policy": "Cumulative buy commitments per market in each listed native quote; starting-currency spending is also capped across markets. Intermediate currencies are never added together or treated at parity. Sales use allocated/acquired inventory only. Every durable attempt consumes the global count, even when rejected or unfilled.",
         }
+        if weekly:
+            proposal["protocol"] = "okx-demo-ai-week-v1"
+            proposal["budget_policy"] += (
+                " Weekly turnover can reuse settled cash, but order and exposure are each capped at 100 quote units. Daily entry-loss latch at most 1.25 units; no new entry inside its final holding horizon. No compounding or target guarantee."
+            )
         e.store.put("okx-preview:" + proposal["id"], proposal)
         e.emit_state()
         return proposal
@@ -244,6 +261,10 @@ def check(e, pair, side, volume, price, include_intent=None):
 
 
 async def recheck(e, proposal):
+    if proposal.get("ai_week"):
+        if proposal["ai_week"] != demo_week.terms():
+            raise SafetyError("Provider terms changed; new AI week preview required")
+        demo_week.validate_start(e, e.resolve(proposal["pair"]), dec(proposal["allocation"]))
     if fingerprint(e.ledger()) != proposal["ledger_id"]:
         raise SafetyError("Demo owned balances/fees changed after preview; inspect a new preview")
     if e.client.environment != "demo" or {p.id for p in markets(e)} != set(proposal["markets"]):
