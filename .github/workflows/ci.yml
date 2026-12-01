@@ -81,6 +81,7 @@ jobs:
       - name: Check JavaScript syntax
         run: |
           node --check kairos/static/app.js
+          node --check kairos/static/auth.js
           node --check kairos/static/assessment.js
           node --check kairos/static/settings.js
           node --check kairos/static/settings-help.js

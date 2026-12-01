@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from kairos import asset_names, frontend
 from kairos.preferences import DEFAULTS, Conflict, Preferences, validate
 from kairos.restart import Control
+from tests.helpers import sign_in_gateway
 
 
 class PreferenceTests(unittest.TestCase):
@@ -128,6 +129,7 @@ class PreferenceGatewayTests(unittest.IsolatedAsyncioTestCase):
         )
         await client.start_server()
         self.addAsyncCleanup(client.close)
+        await sign_in_gateway(client)
         return client
 
     async def test_second_device_and_gateway_restart_retain_preferences_without_worker(self):

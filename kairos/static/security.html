@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account · KAIROS</title><link rel="stylesheet" href="/auth.css"><script defer src="/auth.js"></script></head>
+<body><main><header><strong>KAIROS</strong><a href="/">Return to desk</a></header><h1>Account</h1><p>Signed in as <b id="who"></b>. <button id="logout" type="button" class="secondary">Sign out</button></p>
+<h2>Security keys</h2><p>Optional. Register up to five FIDO2 security keys with a PIN or biometric verification. Your password still works if you lose a key.</p>
+<label>Confirm your password for each key change<input id="current" type="password" autocomplete="current-password" maxlength="256"></label>
+<ul id="keys" aria-label="Registered keys"></ul>
+<form id="add-key" method="post"><label>New key name<input id="name" maxlength="64" placeholder="e.g. Office YubiKey" required></label><button id="add">Add security key</button></form>
+<p id="status" role="status" aria-live="polite"></p></main></body></html>
