@@ -25,7 +25,10 @@ from kairos.auth_store import Identities
 FILES = Path(__file__).parent / "static"
 SESSION_TTL = 12 * 3600
 CHALLENGE_TTL = 120
-PUBLIC = {"login", "login-js", "login-css", "password-login", "key-begin", "key-finish"}
+LOGIN_BRAND = ("palette.css", "kairos-wordmark-on-light.svg", "kairos-wordmark-on-dark.svg")
+PUBLIC = {"login", "login-js", "login-css", "password-login", "login-begin", "key-finish"} | {
+    "login-brand-" + Path(name).stem for name in LOGIN_BRAND
+}
 
 
 def field(body, key, limit):
@@ -74,6 +77,7 @@ class Login:
         self.sessions = {}
         self.flows = {}
         self.password_attempts = deque()
+        self.lookup_attempts = deque()
         self.hashing = asyncio.Lock()
 
     def set_cookie(self, response, name, token, ttl):
@@ -107,14 +111,20 @@ class Login:
         self.set_cookie(result, self.flow_cookie, "", 0)
         return result
 
-    async def verify_password(self, username, password):
-        now = time.monotonic()
-        while self.password_attempts and self.password_attempts[0] <= now - 60:
-            self.password_attempts.popleft()
+    @staticmethod
+    def rate_limit(attempts, limit):
         # The proxy is typically the only peer. Don't trust client-supplied IP headers.
-        if len(self.password_attempts) >= 12 or self.hashing.locked():
+        now = time.monotonic()
+        while attempts and attempts[0] <= now - 60:
+            attempts.popleft()
+        if len(attempts) >= limit:
+            raise web.HTTPTooManyRequests(text="Too many attempts; try again later")
+        attempts.append(now)
+
+    async def verify_password(self, username, password):
+        if self.hashing.locked():
             raise web.HTTPTooManyRequests(text="Too many password attempts; try again later")
-        self.password_attempts.append(now)
+        self.rate_limit(self.password_attempts, 12)
         row = self.store.user(username)
         async with self.hashing:
             if not await asyncio.to_thread(self.store.password_matches, row, password):
@@ -142,7 +152,7 @@ class Login:
             {"username": session["name"], "keys": keys, "csrf": session["csrf"]}
         )
 
-    def challenge(self, request, kind, options, state, name=None):
+    def challenge(self, request, kind, options, state, *, name=None, user=None):
         self.flows.pop(request.cookies.get(self.flow_cookie), None)
         now = time.monotonic()
         while self.flows and next(iter(self.flows.values()))["until"] <= now:
@@ -152,6 +162,7 @@ class Login:
         token = secrets.token_urlsafe(32)
         self.flows[token] = {
             "kind": kind,
+            "user": user,
             "state": state,
             "until": now + CHALLENGE_TTL,
             "session": request.cookies.get(self.cookie),
@@ -173,8 +184,18 @@ class Login:
         return flow
 
     async def begin_login(self, request):
-        options, state = self.fido.authenticate_begin(user_verification="required")
-        return self.challenge(request, "login", options, state)
+        username = field(await payload(request), "username", 64)
+        self.rate_limit(self.lookup_attempts, 30)
+        user = self.store.user(username)
+        keys = self.store.keys(user["id"]) if user else []
+        if not keys:
+            # Do not distinguish a missing user from a password-only account.
+            self.flows.pop(request.cookies.get(self.flow_cookie), None)
+            return web.json_response({"method": "password"})
+        options, state = self.fido.authenticate_begin(
+            [AttestedCredentialData(k["credential"]) for k in keys], user_verification="required"
+        )
+        return self.challenge(request, "login", options, state, user=user["id"])
 
     async def finish_login(self, request):
         body = await payload(request)
@@ -182,14 +203,15 @@ class Login:
         try:
             assertion = AuthenticationResponse.from_dict(body)
             row = self.store.db.execute(
-                "SELECT * FROM security_keys WHERE id=?", (assertion.raw_id,)
+                "SELECT * FROM security_keys WHERE id=? AND user=?",
+                (assertion.raw_id, flow["user"]),
             ).fetchone()
             if (
                 not row
                 or assertion.response.client_data.cross_origin
                 or assertion.response.authenticator_data.is_backup_eligible()
                 or assertion.response.authenticator_data.is_backed_up()
-                or assertion.response.user_handle != row["user"]
+                or assertion.response.user_handle not in (None, row["user"])
             ):
                 raise ValueError
             self.fido.authenticate_complete(
@@ -242,7 +264,7 @@ class Login:
             user_verification="required",
             authenticator_attachment="cross-platform",
         )
-        return self.challenge(request, "enroll", options, state, name)
+        return self.challenge(request, "enroll", options, state, name=name)
 
     async def finish_enroll(self, request):
         body = await payload(request)
@@ -347,10 +369,14 @@ def install(app, directory):
         ("/account", "security.html", "security"),
     ):
         app.router.add_get(path, file(name), name=route)
+    for name in LOGIN_BRAND:
+        app.router.add_get(
+            "/static/brand/" + name, file("brand/" + name), name="login-brand-" + Path(name).stem
+        )
     app.router.add_get("/auth/account", login.account)
     for route, path, handler in (
         ("password-login", "password", login.password),
-        ("key-begin", "key/begin", login.begin_login),
+        ("login-begin", "login/begin", login.begin_login),
         ("key-finish", "key/finish", login.finish_login),
         ("logout", "logout", login.logout),
         ("enroll", "enroll/begin", login.enroll),
