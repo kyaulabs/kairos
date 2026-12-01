@@ -93,6 +93,7 @@
   async function request(path, body, signal) {
     const options = body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}, body: JSON.stringify(body)};
     const response = await fetch(`/api/${path}`, {...options, credentials: 'same-origin', signal});
+    if (response.status === 401) { location.replace('/login'); throw new Error('Sign in required'); }
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     return data;

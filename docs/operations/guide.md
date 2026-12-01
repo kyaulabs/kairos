@@ -82,14 +82,15 @@ Deploy backend and static changes together. Restart only when safe for the runni
 
 ## Run locally
 
-Requires Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). Runtime dependencies are `aiohttp` for HTTP/WebSocket serving and clients, and `python-dotenv` for loading the existing environment file. Accounting, persistence, and signing use Python's standard library. The frontend has no build step.
+Requires Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). KAIROS uses `aiohttp` for HTTP/WebSockets, `python-dotenv` for service configuration and Yubico's `fido2` library for WebAuthn verification. Accounting, persistence, and signing use Python's standard library. The frontend has no build step.
 
 ```sh
 uv sync --locked
+uv run kairos-user create-user your-user --data-dir data  # Once, as the gateway user.
 uv run kairos
 ```
 
-The process loads `.env` without overwriting exported environment variables. Do not copy `.env.example` over an existing `.env`. The server binds only to `127.0.0.1:8000`. Local access is for development; use authenticated nginx for network access.
+The process loads `.env` without overwriting exported environment variables. Do not copy `.env.example` over an existing `.env`. The server binds only to `127.0.0.1:8000`. Local access is for development; use nginx with TLS in front of the authenticated gateway for network access.
 
 Text uses locally installed Neo Sans Pro and OperatorMonoLig Nerd Font, with OperatorMonoSSmLig Nerd Font for bold monospace. Install your licensed copies on the computer running the browser, for example under `~/.local/share/fonts/` on Linux, then run `fc-cache -f`. CSS references their local face names; these fonts are not uploaded or bundled in Git. System fonts are the fallback.
 
@@ -284,15 +285,19 @@ Back up the data directory while the process is stopped, including SQLite WAL fi
 
 ## Nginx and systemd
 
-`deploy/nginx.conf` protects the entire site, API, SSE stream, and static assets with HTTP Basic Auth over TLS. The application adds Origin/CSRF checks for changes, a same-origin content security policy, and no-store response headers. Basic Auth has no per-user roles; every authenticated user can control trading.
+The gateway requires a session for the desk, static assets, trading API and SSE feed. Only the sign-in page, its two assets and sign-in endpoints are public. There is no web signup or default password. All dashboard users have the same trading permissions; their credentials and security keys are separate.
 
-Example password-file creation:
+Run this once on the host as the gateway's OS user, using the gateway's actual `DATA_DIR`. The command prompts twice without echo, never overwrites an existing account and accepts no password argument:
 
 ```sh
-sudo htpasswd -cB /etc/nginx/kairos.htpasswd your-user
+/srv/kairos/.venv/bin/kairos-user create-user your-user --data-dir /srv/kairos/data
 ```
 
-Use `-c` only for the first user; it replaces the file. Ensure nginx can read it and other users cannot. Replace the example hostname and certificate paths in the nginx configuration, then set the application's `PUBLIC_ORIGIN=https://your-hostname` to the exact browser origin. Keep port 8000 inaccessible from the network. No nginx location should bypass authentication.
+Sign in with your password. In **Account**, confirm your password and enter a name to register a removable FIDO2 key. The key must support discoverable credentials and user verification (PIN or biometric); a touch-only U2F key is not sufficient. Use a current browser with WebAuthn JSON support. On subsequent visits choose **Sign in with a security key** without entering a username or password. Each user can name, rename or remove up to five keys. Removing a key revokes its gateway sessions, but does not erase the credential from the physical device. Password login still works after removing the last key. There is no terminal key-enrollment command.
+
+Use one stable HTTPS hostname and set `PUBLIC_ORIGIN` to the exact origin, including a nonstandard port. Credentials are scoped to that hostname; HTTP is for loopback development only. `DATA_DIR/auth.sqlite3` stores salted scrypt password hashes and credential public keys. Restrict it to the service user and include it in private backups. Sessions last at most 12 hours; sign-out or a gateway restart invalidates them. None of these actions starts, stops or rearms trading.
+
+**Migrating from Basic Auth:** keep the existing nginx/Apache password protection while installing the updated gateway, provisioning the first user and verifying sign-in. No htpasswd entries are imported. Proxy *all* application paths to the gateway, including static files; keep the backend port on loopback. Confirm a request to `/api/state` without an application cookie is rejected even with proxy credentials, then remove the old Basic Auth directives if desired. Retain TLS, validate nginx and reload. On rollback to a version without application login, restore proxy authentication **before** switching versions.
 
 ```sh
 sudo nginx -t

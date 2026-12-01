@@ -11,7 +11,7 @@ import aiohttp
 from aiohttp import web
 from dotenv import load_dotenv
 
-from kairos import diagnostics
+from kairos import auth, diagnostics
 from kairos.asset_names import AssetNames
 from kairos.preferences import Conflict, Preferences
 from kairos.restart import Control
@@ -89,6 +89,8 @@ async def proxy(request):
     app = request.app
     stopping = request.method == "POST" and request.path == "/api/stop"
     body = await request.read()
+    if not app["login"].session(request):
+        return web.json_response({"error": "Sign in required"}, status=401)
     if request.method not in {"GET", "HEAD"}:
         authorize_write(request)
         if stopping:
@@ -140,6 +142,8 @@ async def proxy(request):
             app["streams"].add(upstream)
             try:
                 async for chunk in upstream.content.iter_any():
+                    if not app["login"].session(request):
+                        break  # Logout, expiry or key removal also cuts off an open event stream.
                     await response.write(chunk)
             except (ConnectionResetError, aiohttp.ClientError):
                 pass
@@ -184,7 +188,7 @@ async def index(request):
 
 def create_app(directory=None, origin=None):
     directory = Path(directory or os.environ.get("DATA_DIR", "data"))
-    app = web.Application(client_max_size=16 * 1024)
+    app = web.Application(client_max_size=16 * 1024, middlewares=[auth.require_session])
     app["control"] = Control(directory)
     diagnostics.register_secrets(app["control"].read()["csrf"])
     app["version"] = version("kairos-trader")
@@ -201,6 +205,7 @@ def create_app(directory=None, origin=None):
     app.cleanup_ctx.append(lifecycle)
     app.on_shutdown.append(shutdown)
     app.on_response_prepare.append(headers)
+    auth.install(app, directory)
     app.router.add_get("/api/control", control_state)
     app.router.add_get("/api/preferences", preferences)
     app.router.add_post("/api/preferences", preferences)

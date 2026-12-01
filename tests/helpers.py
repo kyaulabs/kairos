@@ -7,6 +7,23 @@ from kairos.market_data import PublicMarketData
 from kairos.replay import RuleReview
 
 
+async def sign_in_gateway(client):
+    # TestServer is HTTP even when testing the gateway's production HTTPS origin.
+    app = client.server.app
+    store = app["login"].store
+    if store.user("operator") is None:
+        store.create("operator", "fixture password only")
+    response = await client.post(
+        "/auth/password",
+        json={"username": "operator", "password": "fixture password only"},
+        headers={"Origin": app["origin"]},
+    )
+    if response.status != 200:
+        raise AssertionError("Gateway fixture login failed")
+    cookie = app["login"].cookie
+    client.session.headers["Cookie"] = f"{cookie}={response.cookies[cookie].value}"
+
+
 class RuleEngine(Engine):
     """Order/risk fixture with explicit offline review; integration tests use real HTFReview."""
 

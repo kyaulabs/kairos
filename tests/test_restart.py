@@ -15,6 +15,7 @@ from kairos import web as worker_web
 from kairos.domain import SafetyError
 from kairos.okx_engine import OKXEngine
 from tests import test_okx_strategies as fixtures
+from tests.helpers import sign_in_gateway
 
 
 class ControlTests(unittest.TestCase):
@@ -170,6 +171,17 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         async def closed(app):
             self.stops += 1
 
+        self.next_event = asyncio.Event()
+
+        async def stream(request):
+            response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await response.prepare(request)
+            await response.write(b"data: before\n\n")
+            await self.next_event.wait()
+            await response.write(b"data: after\n\n")
+            return response
+
+        self.worker.router.add_get("/api/events", stream)
         self.worker.router.add_get("/api/state", state)
         self.worker.router.add_post("/api/{action}", action)
         self.worker.on_shutdown.append(closed)
@@ -189,6 +201,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         )
         await client.start_server()
         self.addAsyncCleanup(client.close)
+        await sign_in_gateway(client)
         return client
 
     async def test_gateway_restart_does_not_stop_worker_or_revoke_permission(self):
@@ -283,6 +296,24 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    async def test_logout_ends_an_existing_stream_without_stopping_worker(self):
+        response = await self.client.get("/api/events")
+        try:
+            async with asyncio.timeout(3):
+                self.assertEqual(await response.content.readuntil(b"\n\n"), b"data: before\n\n")
+                csrf = (await (await self.client.get("/auth/account")).json())["csrf"]
+                logout = await self.client.post(
+                    "/auth/logout", json={}, headers={**self.headers, "X-CSRF-Token": csrf}
+                )
+                self.assertEqual(logout.status, 200)
+                self.next_event.set()
+                self.assertEqual(await response.read(), b"")
+        finally:
+            self.next_event.set()
+            response.close()
+        self.assertEqual(self.stops, 0)
+        self.assertEqual(self.received, [])
 
     async def test_gateway_forwards_an_authorized_action_once(self):
         response = await self.client.post("/api/stop", json={}, headers=self.headers)
