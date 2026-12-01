@@ -3,13 +3,18 @@ name = "kairos-trader"
 version = "1.1.0"
 description = "Experimental trading for Kraken and Alpaca hosted paper with a live dashboard"
 requires-python = ">=3.12"
-dependencies = ["aiohttp>=3.12,<4", "python-dotenv>=1.1,<2"]
+dependencies = [
+    "aiohttp>=3.12,<4",
+    "fido2>=2.1,<3",
+    "python-dotenv>=1.1,<2",
+]
 
 [project.optional-dependencies]
 codex-research = ["openai-codex==0.162.1"]
 
 [project.scripts]
 kairos = "kairos.web:main"
+kairos-user = "kairos.auth_store:main"
 kairos-worker = "kairos.web:worker_main"
 kairos-smoke = "kairos.smoke:main"
 kairos-backtest = "kairos.backtest:main"

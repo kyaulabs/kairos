@@ -33,7 +33,7 @@ Kairos is an experimental trading bot for Kraken, Alpaca hosted paper and isolat
 - Monitor D3 candlesticks with aligned volume, candle-colored price badges, pan/zoom, crosshairs, and buy/sell markers. Star markets to keep their prices in the footer across browser sessions.
 - Configure starting capital, order and exposure caps, daily loss limits, and reinvestment; Kraken uses authenticated account fees, while Alpaca clearly labels conservative planning estimates.
 - Persist settings, order intents, fills, and portfolio accounting in SQLite.
-- Protect network access with nginx Basic Auth over TLS.
+- Sign in with a terminal-created password account or an optional browser-enrolled FIDO2 security key; serve the gateway over TLS.
 
 | Product | Dry-run | Trading |
 | --- | --- | --- |
@@ -91,12 +91,13 @@ Use your editor to configure `.env` from [.env.example](.env.example). Keep it p
 | `DATA_DIR` | Persistent state directory, default `data` |
 
 ```sh
+uv run kairos-user create-user your-user --data-dir data  # Once, as the gateway's OS user.
 uv run kairos-worker  # Keep running in one terminal.
 # In another terminal, from the same checkout:
 uv run kairos
 ```
 
-Open <http://127.0.0.1:8000>. The dashboard binds to loopback; its independent worker starts **paused** unless recovering an eligible, already-authorized OKX Demo HTF run. Recovery keeps the original deadline and limits, requires reconciliation, and cannot override Stop. See [worker recovery](docs/operations/guide.md). Do not expose it directly to the network; use [nginx](#-deployment) for authenticated access.
+Open <http://127.0.0.1:8000>. The dashboard binds to loopback; its independent worker starts **paused** unless recovering an eligible, already-authorized OKX Demo HTF run. Recovery keeps the original deadline and limits, requires reconciliation, and cannot override Stop. See [worker recovery](docs/operations/guide.md). Do not expose it directly to the network; use [nginx](#-deployment) for HTTPS access to the authenticated dashboard.
 
 ## 🧪 Your first dry-run
 
@@ -151,13 +152,13 @@ Stop cancels tracked orders; **it does not sell spot holdings**. Loss limits als
 
 ## 📦 Deployment
 
-Use [deploy/nginx.conf](deploy/nginx.conf) for TLS, Basic Auth, and unbuffered dashboard events. Protect the entire site, including API routes and static assets. Set `PUBLIC_ORIGIN` to the HTTPS hostname and keep the backend port inaccessible from the network.
+Use [deploy/nginx.conf](deploy/nginx.conf) for TLS and unbuffered dashboard events. Proxy all routes to the authenticated gateway. See [sign-in setup and migration](docs/operations/guide.md#nginx-and-systemd) before removing existing proxy authentication. Set `PUBLIC_ORIGIN` to the HTTPS hostname and keep the backend port inaccessible from the network.
 
 The complete supplied brand pack is in [`brand/`](brand/README.md). The application uses its artwork and six palettes while retaining the viewport layout; use the sun/moon toggle and accent dropdown beside the header's execution badge. See [brand integration](docs/design/branding.md).
 
 The UI uses locally installed Neo Sans Pro and OperatorMonoLig Nerd Font, with OperatorMonoSSmLig Nerd Font for bold monospace. Font Awesome Pro webfonts are optional, locally supplied assets excluded from Git. See [font setup](docs/operations/guide.md#run-locally); missing fonts fall back to system text and text icons.
 
-[deploy/kairos.service](deploy/kairos.service) and [deploy/kairos-worker.service](deploy/kairos-worker.service) provide separate unprivileged dashboard and trading-worker services. Adapt the hostname, certificates, password file, user, and paths before installing either configuration. Full instructions are in [nginx and systemd](docs/operations/guide.md#nginx-and-systemd).
+[deploy/kairos.service](deploy/kairos.service) and [deploy/kairos-worker.service](deploy/kairos-worker.service) provide separate unprivileged dashboard and trading-worker services. Adapt the hostname, certificates, service user, and paths before installing either configuration. Full instructions are in [nginx and systemd](docs/operations/guide.md#nginx-and-systemd).
 
 Run only one process per data directory and do not share the bot's Kraken key with another order manager. Back up state while the process is stopped; losing the database loses the bot's allocation and reconciliation history.
 
