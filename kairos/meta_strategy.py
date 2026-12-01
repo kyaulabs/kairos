@@ -9,7 +9,7 @@ import json
 import math
 import uuid
 
-from kairos import fibonacci_chart
+from kairos import demo_week, fibonacci_chart
 from kairos.domain import BPS, CANDLE_INTERVALS, TERMINAL, ZERO, SafetyError, dec, floor
 from kairos.market_data import CandleHistory
 from kairos.meta_signals import FAMILIES, MetaSignals
@@ -390,19 +390,19 @@ def observe_risk(e, state, pair, book):
         )
 
 
-def report(e, action, reason, state, **data):
+def report(e, action, reason, state, *, model=None, **data):
     pair = e.resolve(e.settings["pair"])
     decision = {
         "action": action,
         "confidence": None,
         "probabilities": {},
-        "deterministic": True,
+        "deterministic": model is None,
         "reason": reason,
         "strategy": e.settings["strategy"],
         "pair": pair.id,
         "mode": e.mode,
-        "model": "Fixed-priority meta rules",
-        "latency_ms": 0,
+        "model": model or "Fixed-priority meta rules",
+        "latency_ms": None if model else 0,
         "ts": e.clock(),
         "state": {
             "strategy": e.settings["strategy"],
@@ -638,7 +638,10 @@ async def run(e):
     prepare(e)
     pair, state = e.resolve(e.settings["pair"]), snapshot(e)
     await e.valuation(False)
-    if -dec(e.daily_pnl) >= min(dec(e.settings["daily_loss"]), dec("12.50")):
+    scope = getattr(e, "authorization", None) or {}
+    weekly = scope.get("ai_week")
+    loss_limit = dec("1.25") if weekly else dec("12.50")
+    if -dec(e.daily_pnl) >= min(dec(e.settings["daily_loss"]), loss_limit):
         state["entries_halted"] = True
     book = await e.kraken.book(pair)
     book.fresh(e.settings["stale_seconds"])
@@ -731,6 +734,39 @@ async def run(e):
     except SafetyError as exc:
         report(e, "hold", "Selected setup rejected; no family fallback: " + str(exc), state)
         return
+    reason = "Fixed-priority, cost-qualified meta setup"
+    if weekly:
+        children = [o for o in e.orders() if o.get("authorization_id") == scope["id"]]
+        if (
+            e.clock() + e.settings["fib_max_hold_seconds"] >= scope["deadline"]
+            or len(children) + 1 >= scope["max_orders"]
+            or e.balance(pair.quote) >= 1000
+        ):
+            report(
+                e,
+                "hold",
+                "AI week entry window, remaining attempts or cash goal blocks entry",
+                state,
+            )
+            return
+        try:
+            e.check_scope("buy", volume, price, pair=pair)
+            book.fresh(e.settings["stale_seconds"])
+            if book.spread_bps > dec(e.settings["max_spread_bps"]):
+                raise SafetyError("Spread exceeds configured maximum")
+            enter, reason = await demo_week.select(e, setup, plan)
+            book.fresh(e.settings["stale_seconds"])
+        except SafetyError as exc:
+            enter, reason = False, str(exc)
+        if not enter:
+            report(
+                e,
+                "hold",
+                reason,
+                state,
+                model=weekly["model"] if reason.startswith("OpenAI:") else None,
+            )
+            return
     state["position"] = {
         "id": uuid.uuid4().hex,
         "stop": plan["stop"],
@@ -751,7 +787,7 @@ async def run(e):
             protection_sealed=False,
         )
     e.store.put(key(e), state)
-    report(e, "buy", "Fixed-priority, cost-qualified meta setup", state)
+    report(e, "buy", reason, state, model=weekly["model"] if weekly else None)
     await e.place(
         pair,
         "buy",

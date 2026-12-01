@@ -5,7 +5,7 @@ import hashlib
 import json
 import time
 
-from kairos import diagnostics, meta_strategy, programs
+from kairos import demo_week, diagnostics, meta_strategy, programs
 from kairos import okx_account as native
 from kairos.clients import ExchangeRejected
 from kairos.domain import BPS, TERMINAL, ZERO, SafetyError, dec
@@ -499,6 +499,8 @@ class OKXEngine(Engine):
         if scope and scope["kind"] == "strategy":
             fee = max(dec(row["fee_bps"]) for row in scope["markets"].values())
             cap = min(cap, dec(scope["budget"]) / (1 + fee / BPS))
+            if scope.get("ai_week"):
+                cap, exposure = min(cap, dec(100)), min(exposure, dec(100))
         return cap, exposure
 
     def active_run(self):
@@ -585,6 +587,8 @@ class OKXEngine(Engine):
         ):
             return False
         order = matches[0]
+        if scope.get("ai_week") and order["side"] == "buy":
+            demo_week.check_buy(self, scope, order)
         evidence = order.get("venue_limits")
         if (
             not evidence
@@ -700,6 +704,8 @@ class OKXEngine(Engine):
             planning_fee_bps=order["fee_bps"],
             write_outcome="not_sent",
         )
+        if scope.get("ai_week") and order["side"] == "buy":
+            demo_week.check_buy(self, scope, order)
         order["payload"] = {
             "instId": order["instrument"],
             "tdMode": "cash",

@@ -49,6 +49,19 @@ test('demo strategy preview preserves native budgets and separates consent from 
   assert.deepEqual(calls.map(c => c.route), ['okx-preview']);
 });
 
+test('AI week opts in only for demo and displays its distinct inference terms', async () => {
+  const {controller, node, state, calls, preview} = fixture();
+  state.settings.strategy = 'fib-meta'; controller.render(state, true);
+  node('kind').value = 'ai_week'; node('kind').events.change();
+  preview.kind = 'strategy'; preview.ai_week = {budget_usd:'2'};
+  await controller.preview();
+  assert.equal(calls[0].body.kind, 'strategy'); assert.equal(calls[0].body.ai_week, true);
+  assert.equal(calls[0].body.duration_seconds, 604800); assert.equal(calls[0].body.allocation, '100');
+  assert.deepEqual(JSON.parse(node('preview-data').textContent).ai_week, preview.ai_week);
+  controller.render({...state, environment:'live', exchange:'okx'}, true);
+  assert.equal(node('preview').disabled, true);
+});
+
 test('Fibonacci blocks the separate execution diagnostic without blocking its own preview', async () => {
   const {controller, node, state, calls} = fixture();
   state.settings.strategy = 'fib-meta'; controller.render(state, true);
