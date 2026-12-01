@@ -102,7 +102,9 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, 200, await result.text())
 
     async def sign_with_key(self, **kwargs):
-        options = (await (await self.post("key/begin", {})).json())["publicKey"]
+        options = (await (await self.post("login/begin", {"username": "alice"})).json())[
+            "publicKey"
+        ]
         return await self.post("key/finish", self.cred.assertion(options, **kwargs))
 
     async def test_no_web_bootstrap_or_implicit_loopback_or_proxy_login(self):
@@ -116,9 +118,12 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
             "/api/asset-names",
             "/api/preferences",
             "/static/index.html",
+            "/static/brand/kai-icon-on-dark.svg",
             "/auth/account",
         ):
             self.assertEqual((await self.desk.get(path)).status, 401, path)
+        for asset in ("palette.css", "kairos-wordmark-on-dark.svg", "kairos-wordmark-on-light.svg"):
+            self.assertEqual((await self.desk.get("/static/brand/" + asset)).status, 200, asset)
         control = self.desk.server.app["control"]
         marker = control.read()
         result = await self.desk.post(
@@ -143,7 +148,9 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (
                 await self.desk.post(
-                    "/auth/key/begin", json={}, headers={"Origin": "https://other.test"}
+                    "/auth/login/begin",
+                    json={"username": "alice"},
+                    headers={"Origin": "https://other.test"},
                 )
             ).status,
             403,
@@ -178,7 +185,10 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await self.post("keys/remove", args)).status, 200)
         self.assertEqual((await self.desk.get("/api/control")).status, 401)
-        self.assertEqual((await self.sign_with_key(count=2)).status, 401)
+        self.assertEqual(
+            await (await self.post("login/begin", {"username": "alice"})).json(),
+            {"method": "password"},
+        )
         await self.password_login()
         self.assertEqual((await (await self.desk.get("/auth/account")).json())["keys"], [])
 
@@ -214,10 +224,50 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
                 404,
             )
 
+    async def test_username_first_routes_and_binds_the_challenge_to_the_selected_account(self):
+        await self.password_login()
+        await self.post("logout", {})
+        for name in ("alice", "unknown"):
+            result = await self.post("login/begin", {"username": name})
+            self.assertEqual(result.status, 200)
+            self.assertEqual(await result.json(), {"method": "password"})
+            self.assertFalse(result.cookies)
+        await self.password_login()
+        await self.register(self.cred, "Alice key")
+        spare = Credential()
+        await self.register(spare, "Spare")
+        await self.password_login("bob")
+        bob = Credential()
+        await self.register(bob, "Bob key")
+        await self.post("logout", {})
+
+        async def options():
+            result = await self.post("login/begin", {"username": "alice"})
+            return (await result.json())["publicKey"]
+
+        prompt = await options()
+        self.assertEqual(
+            {k["id"] for k in prompt["allowCredentials"]},
+            {websafe_encode(self.cred.id), websafe_encode(spare.id)},
+        )
+        self.assertEqual(prompt["userVerification"], "required")
+        self.assertEqual((await self.post("key/finish", bob.assertion(prompt))).status, 401)
+        self.assertFalse(self.auth.sessions)
+        assertion = spare.assertion(await options())
+        # A username-scoped assertion may omit userHandle (the credential still has an owner).
+        assertion["response"].pop("userHandle")
+        self.assertEqual((await self.post("key/finish", assertion)).status, 200)
+        self.assertEqual((await (await self.desk.get("/auth/account")).json())["username"], "alice")
+
     async def test_key_challenge_expires_and_password_login_is_rate_limited(self):
-        begin = await self.post("key/begin", {})
+        await self.password_login()
+        await self.register(self.cred, "Office key")
+        await self.post("logout", {})
+        begin = await self.post("login/begin", {"username": "alice"})
         self.auth.flows[begin.cookies[self.auth.flow_cookie].value]["until"] = time.monotonic() - 1
         self.assertEqual((await self.post("key/finish", {})).status, 400)
+        self.auth.lookup_attempts.extend([time.monotonic()] * 30)
+        self.assertEqual((await self.post("login/begin", {"username": "unknown"})).status, 429)
         self.auth.password_attempts.extend([time.monotonic()] * 12)
         response = await self.post("password", {"username": "unknown", "password": PASSWORD})
         self.assertEqual(response.status, 429)

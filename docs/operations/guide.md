@@ -285,7 +285,7 @@ Back up the data directory while the process is stopped, including SQLite WAL fi
 
 ## Nginx and systemd
 
-The gateway requires a session for the desk, static assets, trading API and SSE feed. Only the sign-in page, its two assets and sign-in endpoints are public. There is no web signup or default password. All dashboard users have the same trading permissions; their credentials and security keys are separate.
+The gateway requires a session for the desk, static assets, trading API and SSE feed. Only the sign-in page, its script, styles and wordmarks, and the sign-in endpoints are public. The rate-limited username step reveals whether a name has enrolled keys; unknown names and password-only accounts both get the password screen. There is no web signup or default password. All dashboard users have the same trading permissions; their credentials and security keys are separate.
 
 Run this once on the host as the gateway's OS user, using the gateway's actual `DATA_DIR`. The command prompts twice without echo, never overwrites an existing account and accepts no password argument:
 
@@ -293,7 +293,7 @@ Run this once on the host as the gateway's OS user, using the gateway's actual `
 /srv/kairos/.venv/bin/kairos-user create-user your-user --data-dir /srv/kairos/data
 ```
 
-Sign in with your password. In **Account**, confirm your password and enter a name to register a removable FIDO2 key. The key must support discoverable credentials and user verification (PIN or biometric); a touch-only U2F key is not sufficient. Use a current browser with WebAuthn JSON support. On subsequent visits choose **Sign in with a security key** without entering a username or password. Each user can name, rename or remove up to five keys. Removing a key revokes its gateway sessions, but does not erase the credential from the physical device. Password login still works after removing the last key. There is no terminal key-enrollment command.
+Enter your username and choose **Login**. With no registered keys, the next screen asks for your password. In **Account**, confirm your password and enter a name to register a removable FIDO2 key. The key must support discoverable credentials and user verification (PIN or biometric); a touch-only U2F key is not sufficient. Use a current browser with WebAuthn JSON support. After enrollment, submitting your username opens the security-key prompt automatically. If the key is unavailable, cancel the prompt and choose **Use password instead**. Each user can name, rename or remove up to five keys. Removing a key revokes its gateway sessions, but does not erase the credential from the physical device. Password login still works after removing the last key. There is no terminal key-enrollment command.
 
 Use one stable HTTPS hostname and set `PUBLIC_ORIGIN` to the exact origin, including a nonstandard port. Credentials are scoped to that hostname; HTTP is for loopback development only. `DATA_DIR/auth.sqlite3` stores salted scrypt password hashes and credential public keys. Restrict it to the service user and include it in private backups. Sessions last at most 12 hours; sign-out or a gateway restart invalidates them. None of these actions starts, stops or rearms trading.
 
