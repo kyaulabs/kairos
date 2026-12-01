@@ -102,15 +102,26 @@ Explicit user instructions for this task override the defaults below.
   assumptions before loosening strategy filters. Preserve risk safeguards.
 - Keep the local offline report bundle in repository-root `reports/` (Git-ignored),
   with `reports/index.html` as its entry point. Keep linked assets/data together.
-- After every research/backtest/AI test run, append its HTML/JSON results and
-  update the dated navigation before declaring the work done. Include failed,
-  aborted and repeated attempts; never replace an earlier result. Record unit/CI
-  verification with its related run, not as an independent research experiment.
+- After every research/backtest/AI test run, save its HTML/JSON results and
+  update the dated navigation. Include failed, aborted and repeated attempts
+  within each study. Record unit/CI verification with its related run, not as
+  an independent research experiment.
+- In the configured local research workspace, retain only the two newest
+  completed studies, plus their required shared inputs, tools, branding and
+  compact verification journal. The Git-ignored report bundle contains the
+  pruning script and its workspace-specific policy; fresh clones lack both.
+  Once at least two studies are complete, run
+  `.venv/bin/python reports/_tools/prune_reports.py --apply` after each completed
+  study, then run it with `--check` instead. With neither flag it previews
+  deletions. Keep the local-path guard enabled and remove obsolete local
+  delivery archives too.
 - Reuse the KAIROS-branded report generator and checks in `reports/_tools/`.
-  Preserve original audit HTML/JSON bytes, causal limitations and actual UTC
-  run/response times; regenerate derived pages, not historical evidence.
-  Synchronize updated reports to the isolated Apollo archive without running
-  another model call or financial test just to refresh presentation.
+  Keep retained audit HTML/JSON bytes, causal limitations and actual UTC times
+  unchanged; regenerate derived navigation, not evidence. Use the retention
+  check locally: historical full-archive validators reference pruned files.
+- Apollo keeps its existing full archive. Publish retained results without
+  mirroring local deletions or applying the two-study limit there. Do not run
+  another model call or financial test just to refresh reports.
 - Apollo research workspace: `/srv/kairos-research/kyau-vwap-fib`; do not
   assume its home volume has free space.
 - Verify the change and its impact. Complete required project checks.

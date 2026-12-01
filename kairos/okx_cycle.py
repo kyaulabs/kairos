@@ -5,7 +5,7 @@ import time
 import uuid
 from decimal import ROUND_UP
 
-from kairos import meta_strategy, programs
+from kairos import demo_week, meta_strategy, programs
 from kairos import okx_account as native
 from kairos.domain import BPS, TERMINAL, ZERO, SafetyError, dec, floor
 from kairos.fees import FeeUnavailable
@@ -342,7 +342,12 @@ async def authorize(e, preview_id, phrase):
             control = e.restart_control.read()
             e.restart_generation = {key: control[key] for key in ("epoch", "generation")}
         proposal = e.store.get("okx-preview:" + str(preview_id))
-        if not proposal or proposal["claimed"] or phrase != confirmation(e, proposal["kind"]):
+        if (
+            not proposal
+            or proposal["claimed"]
+            or phrase
+            != (demo_week.PHRASE if proposal.get("ai_week") else confirmation(e, proposal["kind"]))
+        ):
             raise SafetyError(
                 "OKX requires the exact unused finite preview and its explicit confirmation"
             )
@@ -483,6 +488,7 @@ def execution_evidence(e, operation):
             amount = dec(order["cost"]) + dec(order.get("fees", {}).get(order["quote"], 0))
             buy_debits[order["pair"]] = str(dec(buy_debits.get(order["pair"], 0)) + amount)
     return dict(
+        **({"inference": demo_week.ledger(e, operation)} if operation.get("ai_week") else {}),
         buy_debits_by_market=buy_debits,
         entry_debit=str(entry_debit),
         counts=programs.order_totals(orders),
@@ -558,6 +564,19 @@ async def report(e, operation, outcome, message):
         closing_ledger=e.ledger(),
         reconciliation=e.store.get("okx-reconciliation"),
     )
+    if operation.get("ai_week"):
+        cash = e.balance(operation["spending_currency"])
+        marked = cash if residual == 0 else cash + dec(estimate) if estimate is not None else None
+        operation["week_result"] = {
+            "quote": operation["spending_currency"],
+            "cash": str(cash),
+            "bid_mark_not_liquidation": str(marked) if marked is not None else None,
+            "cash_goal_met": cash >= 1000
+            and not e.recovery_required
+            and not e.orders(active=True)
+            and (operation["reconciliation"] or {}).get("status") == "matched",
+            "reserved_inference_usd": evidence["inference"]["reserved_usd"],
+        }
     if (
         operation["kind"] == "twap"
         or operation["kind"] == "strategy"

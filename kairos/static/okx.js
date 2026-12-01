@@ -4,7 +4,7 @@ class OKXOperations {
   available(kind) {
     if (kind === 'execution_cycle') return !['fib-meta', 'vwap-meta'].includes(this.state?.settings?.strategy);
     if (kind === 'twap') return this.state?.settings?.strategy === 'twap';
-    return kind === 'strategy' && this.state?.environment === 'demo' && this.state.settings?.strategy === 'fib-meta';
+    return ['strategy', 'ai_week'].includes(kind) && this.state?.environment === 'demo' && this.state.settings?.strategy === 'fib-meta';
   }
   constructor(request, render, message) {
     this.request = request; this.renderState = render; this.message = message;
@@ -12,7 +12,14 @@ class OKXOperations {
     this.dialog = this.$('dialog'); this.pending = false; this.proposal = null;
     this.$('open').addEventListener('click', () => this.open('execution_cycle'));
     this.$('close').addEventListener('click', () => this.dialog.close());
-    this.$('kind').addEventListener('change', () => this.changed());
+    this.$('kind').addEventListener('change', () => {
+      if (this.$('kind').value === 'ai_week') {
+        if (!this.state?.ledger) this.$('allocation').value = '100';
+        this.$('duration').value = '604800'; this.$('budget').value = '1000';
+        this.$('max-orders').value = '100';
+      }
+      this.changed();
+    });
     for (const input of this.$('inputs').querySelectorAll('input, select')) input.addEventListener('input', () => this.changed());
     this.$('confirmation').addEventListener('input', () => this.buttons());
     this.$('preview').addEventListener('click', () => this.preview());
@@ -50,11 +57,13 @@ class OKXOperations {
     this.$('open').disabled = locked || !this.connected || !this.available('execution_cycle');
     this.$('open').title = this.available('execution_cycle') ? '' : 'Select and save TWAP to preview an execution diagnostic; Meta positions require their own authorization.';
     const cycle = this.$('kind').value === 'execution_cycle';
-    const strategy = this.$('kind').value === 'strategy';
+    const weekly = this.$('kind').value === 'ai_week';
+    const strategy = weekly || this.$('kind').value === 'strategy';
     for (const label of this.dialog.querySelectorAll('[data-okx-cycle]')) label.hidden = !cycle;
     for (const label of this.dialog.querySelectorAll('[data-okx-budget]')) label.hidden = !cycle && !strategy;
     for (const label of this.dialog.querySelectorAll('[data-okx-strategy]')) label.hidden = !strategy;
-    this.$('duration').max = strategy ? '86400' : '900';
+    this.$('duration').max = weekly ? '604800' : strategy ? '86400' : '900';
+    this.$('duration').readOnly = weekly;
     for (const option of this.$('kind').children) option.disabled = !this.available(option.value);
     this.$('allowance-label').hidden = !cycle || this.state?.environment !== 'demo';
     this.$('preview').disabled = locked || !this.connected || !this.available(this.$('kind').value);
@@ -91,9 +100,10 @@ class OKXOperations {
     const cycle = this.$('kind').value === 'execution_cycle';
     const kind = this.$('kind').value;
     if (!this.available(kind)) { this.$('status').textContent = kind === 'execution_cycle' ? 'Execution diagnostics are unavailable with a Meta strategy selected.' : 'Fibonacci requires saved Fibonacci settings on OKX Demo. Finite TWAP requires saved TWAP settings.'; return; }
-    const body = {kind, pair: this.$('pair').value, allocation: this.$('allocation').value};
+    const weekly = kind === 'ai_week';
+    const body = {kind: weekly ? 'strategy' : kind, ...(weekly ? {ai_week:true} : {}), pair: this.$('pair').value, allocation: this.$('allocation').value};
     if (cycle) Object.assign(body, {budget: this.$('budget').value, buy_ceiling: this.$('buy').value, sell_floor: this.$('sell').value, max_exit_attempts: Number(this.$('exits').value), duration_seconds: Number(this.$('duration').value), demo_fee_allowance_bps: this.state.environment === 'demo' ? this.$('allowance').value : null});
-    if (kind === 'strategy') Object.assign(body, {budget: this.$('budget').value, buy_ceiling: this.$('buy').value, sell_floor: this.$('sell').value, max_orders: Number(this.$('max-orders').value), duration_seconds: Number(this.$('duration').value)});
+    if (body.kind === 'strategy') Object.assign(body, {budget: this.$('budget').value, buy_ceiling: this.$('buy').value, sell_floor: this.$('sell').value, max_orders: Number(this.$('max-orders').value), duration_seconds: Number(this.$('duration').value)});
     this.pending = true; this.proposal = null;
     this.$('preview-data').textContent = ''; this.$('confirmation').value = ''; this.buttons();
     this.$('status').textContent = 'Read-only preflight; a fresh USD reference may take up to 75 seconds. Stop cancels the wait. No orders are authorized.';
@@ -101,7 +111,7 @@ class OKXOperations {
       const response = await this.request('okx-preview', body);
       this.renderState(response.state);
       this.proposal = response.preview;
-      const keys = ['strategy','meta_terms','legacy_dust','protocol','markets','max_orders','opening_owned_balances','execution_policy','budget_policy','kind','environment','account','instrument','spending_currency','allocation','budget','quantity','fee_bps','fee_source','venue_limit_preview','buy_ceiling','sell_floor','price_check','slippage_bps','attempts','duration_seconds','dust_policy','write_gate','confirmation'];
+      const keys = ['strategy','meta_terms','ai_week','legacy_dust','protocol','markets','max_orders','opening_owned_balances','execution_policy','budget_policy','kind','environment','account','instrument','spending_currency','allocation','budget','quantity','fee_bps','fee_source','venue_limit_preview','buy_ceiling','sell_floor','price_check','slippage_bps','attempts','duration_seconds','dust_policy','write_gate','confirmation'];
       this.$('preview-data').textContent = JSON.stringify(Object.fromEntries(keys.map(k => [k, this.proposal[k]])), null, 2);
       this.$('confirmation').value = '';
       this.$('confirmation').placeholder = this.proposal.confirmation;
