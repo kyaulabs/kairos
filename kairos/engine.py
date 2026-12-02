@@ -16,6 +16,7 @@ from kairos.futures import FuturesDesk
 from kairos.futures import new_ledger as futures_ledger
 from kairos.htf_review import ExpiredReview, HTFReview, check_intent, intent_deadline
 from kairos.market_data import PendingCandle
+from kairos.restart import StopRevoked
 from kairos.settings import (
     DEFAULTS,
     NEW_RUN_STRATEGIES,
@@ -77,7 +78,7 @@ EXECUTION_REVISION = hashlib.sha256(
 class Engine:
     exchange = "kraken"
 
-    def __init__(self, store, kraken, jev, publish, futures=None, *, clock=None):
+    def __init__(self, store, kraken, jev, publish, futures=None, *, clock=None, stop_control=None):
         self.clock = clock or (lambda: time.time())
         self.store, self.kraken, self.jev, self.publish = store, kraken, jev, publish
         self.futures = FuturesDesk(self, futures)
@@ -88,6 +89,8 @@ class Engine:
         self.running = False
         self.shutting_down = False
         self.stop_generation = 0
+        self.stop_control = stop_control
+        self.stop_stamp = stop_control.stamp() if stop_control else None
         self.ready = False
         self.lock = asyncio.Lock()
         self.last_error = None
@@ -795,12 +798,29 @@ class Engine:
                     "Exchange balances are below the bot ledger; reconcile account changes"
                 )
 
+    def stop_scope(self):
+        return self.stop_generation, self.stop_stamp
+
+    def check_stop_scope(self, scope):
+        generation, stamp = scope
+        if self.shutting_down:
+            raise StopRevoked("Service shutting down; authorization revoked")
+        if generation != self.stop_generation:
+            raise StopRevoked("Stopped: authorization canceled by Stop")
+        if self.stop_control:
+            try:
+                if stamp is not None and self.stop_control.matches(stamp):
+                    return
+            except (OSError, ValueError, SafetyError) as exc:
+                diagnostics.capture(exc, "kraken-stop-control")
+            raise StopRevoked("Durable Stop authorization changed or is unavailable")
+
     async def set_mode(self, mode, confirmation):
         if mode not in ("dry-run", "trading"):
             raise SafetyError("Unknown mode")
+        scope = self.stop_scope()
         async with self.lock:
-            if self.shutting_down:
-                raise SafetyError("Service shutting down; mode changes blocked")
+            self.check_stop_scope(scope)
             was_running = self.running
             self.running = False
             try:
@@ -816,11 +836,13 @@ class Engine:
                     if confirmation != expected:
                         raise SafetyError("Explicit live-trading confirmation is required")
                     await self.live_preflight()
+                self.check_stop_scope(scope)
                 self.mode = mode
                 self.equity = self.exposure = self.daily_pnl = self.valuation_ts = None
                 self.last_error = None
                 if was_running and self.settings["product"] != "futures":
                     await self.valuation(enforce=True)
+                    self.check_stop_scope(scope)
                     programs.prepare(self)
                     if self.settings["strategy"] == "htf":
                         htf.arm(self)
@@ -831,10 +853,9 @@ class Engine:
                 self.emit_state()
 
     async def start(self, *, restart=False, confirmation=None):
-        stop_generation = self.stop_generation
+        scope = self.stop_scope()
         async with self.lock:
-            if self.shutting_down:
-                raise SafetyError("Service shutting down; Start blocked")
+            self.check_stop_scope(scope)
             if restart and (self.running or confirmation != "RESTART ENGINE"):
                 raise SafetyError("Pause and explicitly confirm engine restart")
             if not self.ready:
@@ -881,8 +902,7 @@ class Engine:
                 await feed.configure(pairs, candle, max_age=age)
                 if self.task is not None and self.task.done():
                     self.task = asyncio.create_task(self.run())
-            if self.stop_generation != stop_generation:
-                raise SafetyError("Start canceled by Stop; engine remains paused")
+            self.check_stop_scope(scope)
             if trend and not self.running:
                 htf.arm(self)
             if meta:
@@ -900,21 +920,31 @@ class Engine:
         # Latch the stop before waiting for an in-flight data/model request.
         self.stop_generation += 1
         self.running = False
+        if self.stop_control:
+            try:
+                self.stop_stamp = self.stop_control.stamp()
+            except (OSError, ValueError, SafetyError) as exc:
+                self.stop_stamp = None
+                diagnostics.capture(exc, "kraken-stop-control")
         if self.fee_recovery:
             self.last_error = None
         self.fee_recovery = False
         self.htf_review.cancel()
         async with self.lock:
+            self.running = False
             try:
                 await self.cancel_active()
                 self.event(
                     "system", {"message": "Stopped; tracked orders reconciled. Holdings retained."}
                 )
             finally:
+                self.running = False
                 self.emit_state()
 
     async def close_futures(self, confirmation):
+        scope = self.stop_scope()
         async with self.lock:
+            self.check_stop_scope(scope)
             if (
                 self.running
                 or self.settings["product"] != "futures"
@@ -934,7 +964,7 @@ class Engine:
             book = await self.futures.client.book(pair)
             price = limit_price(book, side, self.settings["slippage_bps"])
             volume = floor(min(abs(quantity), self.limits()[0] / price), pair.lot)
-            await self.futures.place(pair, side, volume, price, book, close=True)
+            await self.futures.place(pair, side, volume, price, book, close=True, stop_scope=scope)
             await self.futures.valuation(False)
             self.emit_state()
 
@@ -1283,7 +1313,7 @@ class Engine:
             raise SafetyError("Insufficient exchange funds after holds")
         return fee_bps
 
-    async def submit_spot(self, order, *, program=None, review=None):
+    async def submit_spot(self, order, *, program=None, review=None, stop_scope):
         params = {
             "pair": order["pair"],
             "type": order["side"],
@@ -1303,7 +1333,15 @@ class Engine:
             ).isoformat(timespec="milliseconds")
         if order["maker"]:
             params["expiretm"] = "+30"
-        return await self.kraken.add(params)
+        if self.exchange != "kraken":
+            return await self.kraken.add(params)  # Hosted transport applies its own send guard.
+
+        def before_send():
+            self.check_stop_scope(stop_scope)
+            if not self.running:
+                raise StopRevoked("Engine stopped before transmitting spot order")
+
+        return await self.kraken.add(params, before_send=before_send)
 
     async def execution_book(self, pair, side, price, book, maker):
         return book
@@ -1321,6 +1359,8 @@ class Engine:
         exit_only=False,
         review=None,
     ):
+        scope = self.stop_scope()
+        self.check_stop_scope(scope)
         meta_strategy.validate(self, self.settings)
         if self.settings["strategy"] == "scalp" and self.mode not in {"dry-run", "paper"}:
             raise SafetyError("Bollinger scalping is paper-only")
@@ -1418,6 +1458,7 @@ class Engine:
         book.fresh(self.settings["stale_seconds"])
         if book.spread_bps > dec(self.settings["max_spread_bps"]):
             raise SafetyError("Spread exceeds configured maximum")
+        self.check_stop_scope(scope)
         if not self.running:
             raise SafetyError("Engine stopped before order submission")
         now = self.clock()
@@ -1472,10 +1513,17 @@ class Engine:
                 )
         else:
             try:
-                result = await self.submit_spot(order, program=program, review=review)
+                result = await self.submit_spot(
+                    order, program=program, review=review, stop_scope=scope
+                )
                 order["txid"] = result["txid"][0]
                 order["status"] = "open"
                 self.store.save_order(order)
+            except StopRevoked:
+                order["status"] = "canceled"
+                self.store.save_order(order)
+                self.event("order", order)
+                raise
             except ExchangeRejected:
                 order["status"] = "rejected"
                 self.store.save_order(order)

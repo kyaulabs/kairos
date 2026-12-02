@@ -8,7 +8,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from kairos.backtest import (
     ASSUMPTIONS,
@@ -264,6 +264,23 @@ class BacktestTests(unittest.TestCase):
                 with ZipFile(path) as archive, self.assertRaises(SafetyError):
                     list(archive_rows(archive, "XBTUSDT_1.csv", 1))
 
+    def test_archive_limits_decompressed_record_and_total_member_bytes(self):
+        member = "XBTUSDT_1.csv"
+        row = b"60,1,1,1,1,1,1\n"
+        with io.BytesIO() as data:
+            with ZipFile(data, "w", compression=ZIP_DEFLATED) as archive:
+                archive.writestr(member, row + row.replace(b"60,", b"120,", 1))
+                archive.writestr("long.csv", b" " * 128)
+            with ZipFile(data) as archive, patch("kairos.backtest.MAX_RECORD_BYTES", 32):
+                self.assertEqual([r[0] for r in archive_rows(archive, member, 1)], [60, 120])
+                with self.assertRaisesRegex(SafetyError, "row 1 exceeded its byte limit"):
+                    list(archive_rows(archive, "long.csv", 1))
+                with (
+                    patch("kairos.backtest.MAX_MEMBER_BYTES", len(row) * 2),
+                    self.assertRaisesRegex(SafetyError, "exceeded its import limit"),
+                ):
+                    list(archive_rows(archive, member, 1))
+
     def test_cli_generates_both_reports_and_refuses_to_overwrite(self):
         start = 1577836800
         minutes, native = fixture(start)
@@ -313,6 +330,7 @@ class ReportTests(unittest.TestCase):
     def test_branded_report_is_offline_accessible_and_escapes_untrusted_text(self):
         case = run()
         case["decision_reasons"]["<script>alert(1)</script>"] = 1
+        case["gate_counts"]["fixture"] = "<b>ordinary text</b>"
         report = {
             "source": "<img src=x onerror=alert(1)>",
             "symbol": "BTC/USDT",
@@ -322,6 +340,9 @@ class ReportTests(unittest.TestCase):
         html = render(report, "results.json")
         self.assertNotIn("<script>", html)
         self.assertIn("&lt;script&gt;", html)
+        self.assertIn("<td>&lt;b&gt;ordinary text&lt;/b&gt;</td>", html)
+        self.assertNotIn("<b>ordinary text</b>", html)
+        self.assertIn("Content-Security-Policy", html)
         self.assertIn("#C1A0FF", html)
         self.assertIn("data:image/svg+xml;base64,", html)
         self.assertIn('aria-labelledby="chart-1"', html)

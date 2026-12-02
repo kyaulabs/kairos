@@ -1,7 +1,11 @@
+import tempfile
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from kairos import okx_cycle, programs
 from kairos.domain import SafetyError, dec
+from kairos.okx_engine import OKXEngine
+from kairos.restart import Control
 from tests import test_okx_engine as fixtures
 
 
@@ -132,6 +136,34 @@ class CycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse([c for c in self.venue.calls if c[0] == "POST"])
         with self.assertRaises(SafetyError):
             await self.proposal(kind="twap", demo_fee_allowance_bps="20")
+
+    async def test_unused_preview_is_revoked_by_engine_restart_worker_restart_or_durable_stop(self):
+        with tempfile.TemporaryDirectory() as folder:
+            control = self.engine.restart_control = Control(folder)
+
+            async def expect_revoked(proposal):
+                with self.assertRaisesRegex(SafetyError, "revoked"):
+                    await self.execute(proposal)
+                self.assertFalse(self.store.get("okx-preview:" + proposal["id"])["claimed"])
+
+            proposal = await self.proposal()
+            control.revoke()
+            await expect_revoked(proposal)
+
+            proposal = await self.proposal()
+            with (
+                patch.object(self.engine, "initialize", new_callable=AsyncMock),
+                patch.object(self.engine.client.market_data, "close", new_callable=AsyncMock),
+            ):
+                await self.engine.start(restart=True, confirmation="RESTART ENGINE")
+            await expect_revoked(proposal)
+
+            proposal = await self.proposal()
+            self.engine = OKXEngine(
+                self.store, self.engine.client, None, lambda *_: None, restart_control=control
+            )
+            await expect_revoked(proposal)
+            self.assertFalse([c for c in self.venue.calls if c[0] == "POST"])
 
     async def test_sell_preview_can_pass_before_price_drops_and_both_windows_skip(self):
         self.engine.settings.update(

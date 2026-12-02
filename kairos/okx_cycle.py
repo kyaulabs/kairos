@@ -77,7 +77,7 @@ async def preview(e, values):
         raise SafetyError("Unknown OKX finite-run preview fields")
     async with e.lock:
         idle(e)
-        generation = e.stop_generation
+        scope = e.preview_scope()
         kind = values.get("kind", "execution_cycle")
         if kind not in {"execution_cycle", "twap"}:
             raise SafetyError("Only execution_cycle and finite TWAP are available for OKX")
@@ -135,7 +135,7 @@ async def preview(e, values):
         await e.client.wait_limit_reference(
             pair,
             e.settings["stale_seconds"],
-            lambda: e.stop_generation == generation and not e.shutting_down,
+            lambda: e.preview_current(scope),
         )
         book = await e.client.book(pair)
         book.fresh(e.settings["stale_seconds"])
@@ -279,7 +279,7 @@ async def preview(e, values):
         venue_limits = await e.client.limit_order_check(
             pair, limit_quantity, reference_price, e.settings["stale_seconds"]
         )
-        if e.stop_generation != generation or e.shutting_down:
+        if not e.preview_current(scope):
             raise SafetyError("OKX preview canceled by Stop")
         proposal = {
             "id": uuid.uuid4().hex,
@@ -307,7 +307,7 @@ async def preview(e, values):
             "duration_seconds": duration,
             "created_at": e.clock(),
             "expires_at": e.clock() + 120,
-            "generation": generation,
+            **scope,
             "settings_id": e.settings_id(),
             "market_rules": fingerprint(e.client.instruments[pair.id]),
             "program_terms": terms,
@@ -338,9 +338,6 @@ async def authorize(e, preview_id, phrase):
     idle(e)
     async with e.lock:
         idle(e)
-        if e.restart_control:
-            control = e.restart_control.read()
-            e.restart_generation = {key: control[key] for key in ("epoch", "generation")}
         proposal = e.store.get("okx-preview:" + str(preview_id))
         if (
             not proposal
@@ -361,7 +358,7 @@ async def authorize(e, preview_id, phrase):
         if (
             proposal["environment"] != e.client.environment
             or e.clock() >= proposal["expires_at"]
-            or proposal["generation"] != e.stop_generation
+            or not e.preview_current(proposal)
             or proposal["settings_id"] != e.settings_id()
             or not e.client.allow_writes
         ):
@@ -369,6 +366,7 @@ async def authorize(e, preview_id, phrase):
                 "OKX preview expired, changed, revoked, or server write gate disabled; prepare a new preview"
             )
         validate_cycle_strategy(e, proposal["kind"])
+        e.restart_generation = proposal.get("stop_stamp")
         proposal["claimed"] = True
         e.store.put("okx-preview:" + proposal["id"], proposal)
         operation = {
@@ -403,12 +401,7 @@ async def authorize(e, preview_id, phrase):
                 from kairos.okx_strategy import recheck
 
                 await recheck(e, proposal)
-            if (
-                e.stop_generation != proposal["generation"]
-                or e.shutting_down
-                or e.restart_control
-                and not e.restart_control.matches(e.restart_generation)
-            ):
+            if not e.preview_current(proposal):
                 raise SafetyError("OKX authorization canceled by Stop before execution")
             e.bind(proof, pair, proposal["allocation"])
             operation.update(

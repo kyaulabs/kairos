@@ -161,7 +161,7 @@ class FeeTransportTests(unittest.IsolatedAsyncioTestCase):
             )
             with self.subTest(method=method, status=status, errors=errors):
                 with self.assertRaises(SafetyError) as raised:
-                    await client.request(method, private=True)
+                    await client.request(method, private=True, before_send=lambda: None)
                 self.assertEqual(isinstance(raised.exception, TransientFeeRead), retry)
                 self.assertEqual(len(session.calls), 1)
         session = Session({})

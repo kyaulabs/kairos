@@ -1,14 +1,19 @@
 """Gateway authentication using isolated stores and a synthetic FIDO2 credential."""
 
+import asyncio
 import hashlib
 import secrets
 import sqlite3
 import tempfile
 import time
 import unittest
+from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from fido2.cose import ES256
@@ -266,12 +271,110 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
         begin = await self.post("login/begin", {"username": "alice"})
         self.auth.flows[begin.cookies[self.auth.flow_cookie].value]["until"] = time.monotonic() - 1
         self.assertEqual((await self.post("key/finish", {})).status, 400)
-        self.auth.lookup_attempts.extend([time.monotonic()] * 30)
-        self.assertEqual((await self.post("login/begin", {"username": "unknown"})).status, 429)
-        self.auth.password_attempts.extend([time.monotonic()] * 12)
-        response = await self.post("password", {"username": "unknown", "password": PASSWORD})
+        peer = "127.0.0.1"
+        now = time.monotonic()
+        self.auth.lookup_attempts[peer] = deque([now] * 30)
+        self.auth.password_attempts[(peer, "alice")] = deque([now] * 12)
+        headers = {"Origin": ORIGIN, "X-Forwarded-For": "192.0.2.20"}
+        lookup = await self.desk.post(
+            "/auth/login/begin", json={"username": "alice"}, headers=headers
+        )
+        self.assertEqual(lookup.status, 429)  # Untrusted forwarding cannot change client identity.
+        credentials = {"username": "alice", "password": PASSWORD}
+        response = await self.desk.post("/auth/password", json=credentials, headers=headers)
         self.assertEqual(response.status, 429)
         self.assertFalse(self.auth.sessions)
+
+        self.auth.trust_local_proxy = True
+        lookup = await self.desk.post(
+            "/auth/login/begin", json={"username": "alice"}, headers=headers
+        )
+        self.assertEqual(lookup.status, 200)
+        response = await self.desk.post("/auth/password", json=credentials, headers=headers)
+        self.assertEqual(response.status, 200)
+        csrf = (await (await self.desk.get("/auth/account")).json())["csrf"]
+        self.auth.public_hashes.update({peer, "192.0.2.20"})
+        self.assertEqual(
+            (
+                await self.desk.post(
+                    "/auth/enroll/begin",
+                    json={"password": PASSWORD, "name": "Spare"},
+                    headers={**headers, "X-CSRF-Token": csrf},
+                )
+            ).status,
+            200,
+        )  # Public hash capacity is not borrowed from signed-in reauthentication.
+
+    async def test_replacement_prunes_expired_sessions_without_evicting_other_accounts(self):
+        self.auth.store.create("alice", PASSWORD)
+        self.auth.store.create("bob", PASSWORD)
+        no_cookie = SimpleNamespace(cookies={})
+
+        def sign_in(name):
+            return (
+                self.auth.signed_in(no_cookie, self.auth.store.user(name))
+                .cookies[self.auth.cookie]
+                .value
+            )
+
+        bob = sign_in("bob")
+        expired = sign_in("bob")
+        self.auth.sessions[expired]["until"] = time.monotonic() - 1
+        with patch("kairos.auth.SESSIONS_PER_USER", 2), patch("kairos.auth.MAX_SESSIONS", 3):
+            old_alice, more_alice = sign_in("alice"), sign_in("alice")
+            new_alice = sign_in("alice")
+        self.assertEqual(set(self.auth.sessions), {bob, more_alice, new_alice})
+        self.assertNotIn(old_alice, self.auth.sessions)
+
+    async def test_event_stream_slots_follow_account_and_release_on_disconnect(self):
+        self.auth.store.create("alice", PASSWORD)
+        self.auth.store.create("bob", PASSWORD)
+        app = self.desk.server.app
+        no_cookie = SimpleNamespace(cookies={})
+        sessions = {}
+        for name in ("alice", "alice", "bob"):
+            token = (
+                self.auth.signed_in(no_cookie, self.auth.store.user(name))
+                .cookies[self.auth.cookie]
+                .value
+            )
+            sessions.setdefault(name, []).append(token)
+
+        def request(token):
+            mock = make_mocked_request(
+                "GET", "/api/events", {"Cookie": f"{self.auth.cookie}={token}"}, app=app
+            )
+            mock._read_bytes = b""
+            return mock
+
+        admitted = asyncio.Queue()
+
+        async def worker(req, *_):
+            admitted.put_nowait(req)
+            await asyncio.Future()  # Simulate an open, cancellable worker stream.
+
+        tasks = []
+        with patch.object(frontend, "proxy_worker", worker):
+
+            async def connect(token):
+                req = request(token)
+                tasks.append(asyncio.create_task(frontend.proxy(req)))
+                self.assertIs(await asyncio.wait_for(admitted.get(), 2), req)
+
+            try:
+                await connect(sessions["alice"][0])
+                await connect(sessions["alice"][1])
+                with self.assertRaises(web.HTTPTooManyRequests):
+                    await frontend.proxy(request(sessions["alice"][0]))
+                await connect(sessions["bob"][0])
+                tasks[0].cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await tasks[0]
+                await connect(sessions["alice"][0])
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     async def test_identity_creation_never_overwrites_password_or_registers_keys(self):
         self.auth.store.create("alice", PASSWORD)

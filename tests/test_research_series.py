@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import tempfile
 import unittest
 from collections import deque
 from pathlib import Path
@@ -18,6 +19,7 @@ from kairos.research_series import (
     module,
     pair_summary,
     profile,
+    read_checkpoint,
 )
 from kairos.research_signals import Setup
 from tests.test_research_backtest import PAIR, SCENARIO, START, candle
@@ -104,8 +106,17 @@ class ResearchSeriesTests(unittest.TestCase):
 
     def test_archived_case_round_trip_matches_in_memory_decimal_rules(self):
         case = diagnostic_run(economic_policy="positive-target")
-        saved = json.loads(json.dumps(case, default=str))
-        self.assertEqual(canonical(case), canonical(saved))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "checkpoint.json"
+            path.write_text(json.dumps({"cases": [case]}, default=str))
+            (saved,) = read_checkpoint(path)["cases"]
+            self.assertEqual(canonical(case), canonical(saved))
+            saved["gate_counts"]["fixture"] = "<b>not a count</b>"
+            path.write_text(json.dumps({"cases": [saved]}))
+            with self.assertRaisesRegex(
+                SafetyError, "gate_counts must contain nonnegative integer"
+            ):
+                read_checkpoint(path)
 
     def test_completed_paired_report_keeps_signals_active_days_and_economics(self):
         case = diagnostic_run(economic_policy="positive-target")
