@@ -151,7 +151,10 @@ class CycleTests(unittest.IsolatedAsyncioTestCase):
             await expect_revoked(proposal)
 
             proposal = await self.proposal()
-            with patch.object(self.engine, "initialize", new_callable=AsyncMock):
+            with (
+                patch.object(self.engine, "initialize", new_callable=AsyncMock),
+                patch.object(self.engine.client.market_data, "close", new_callable=AsyncMock),
+            ):
                 await self.engine.start(restart=True, confirmation="RESTART ENGINE")
             await expect_revoked(proposal)
 

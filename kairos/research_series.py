@@ -87,11 +87,13 @@ def read_checkpoint(path):
             risk = case["risk"]
             check_counts((risk["budget_breaches"], risk["stop_execution_overruns"]), "risk")
             diagnostics = case["diagnostics"]
+            economics = diagnostics["economics"]
+            check_counts(economics.get("candidate_outcomes", {}).values(), "candidate outcomes")
             check_counts(
                 (
                     v
-                    for k, v in diagnostics["economics"].items()
-                    if k not in {"note", "median_net_planned_R"}
+                    for k, v in economics.items()
+                    if k not in {"note", "median_net_planned_R", "candidate_outcomes"}
                 ),
                 "entry economics",
             )
