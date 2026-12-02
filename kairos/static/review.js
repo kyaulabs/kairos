@@ -18,7 +18,7 @@ class StrategyReview {
   text(id, value) { this.root.querySelector(`#${id}`).textContent = value; }
   render(state, connected) {
     const report = state.review, n = StrategyReview.number, t = StrategyReview.time;
-    this.text('review-status', `${connected ? 'Read-only' : 'Disconnected · cached state only'} · ${state.exchange} · ${state.settings.strategy} · ${state.settings.pair} · saved settings, not drafts. Snapshot ${t(report?.generated_at)}.`);
+    this.text('review-status', `${connected ? '' : 'Disconnected · cached state only · '}${state.exchange} · ${state.settings.strategy} · ${state.settings.pair} · ${t(report?.generated_at)}`);
     if (!report) {
       for (const id of ['review-readiness', 'review-funnel', 'review-costs', 'review-program', 'review-holdings']) this.rows(id, [['Report', 'Unavailable; updated backend required']]);
       this.text('review-blockers', ''); this.text('review-exposure-note', 'Holdings not assessed.'); return;
@@ -122,7 +122,7 @@ class StrategyReview {
       [native ? 'Finite permission ends' : 'Trial end', t(native ? state.execution_cycle?.deadline : state.execution_run?.trial_ends_at)],
       [native ? 'Demo protocol' : 'Trial protocol', native ? state.execution_cycle?.protocol || 'Execution diagnostic/schedule; not a registered signal trial' : state.execution_run?.protocol_hash || 'Not a registered multi-bar trial'],
       [native ? 'OKX finite execution outcome' : 'Paper execution qualification', native ? state.execution_cycle?.status || 'Not run / authorization required' : state.paper_qualification?.status || 'Not performed'],
-      ['Last qualification failure', state.paper_qualification?.failure_reason || 'No additional failure detail recorded'],
+      ['Last qualification failure', state.paper_qualification?.failure_reason || 'None recorded'],
       ['Trial interpretation', native ? (state.execution_cycle?.kind === 'strategy' ? 'Bounded demo strategy test; no profitability claim. Separate from the frozen Alpaca trial. Permission ends without guaranteed liquidation.' : 'Operational diagnostic only; no predictive signal, Jev veto or profitability claim. Not part of the frozen Alpaca trial.') : state.settings.htf_policy === 'multibar-v2' ? '14 calendar days; ≥10 candidates, ≥5 accepted entries, ≥95% running availability. Economics inconclusive below 30 completed owned lineages; no automatic extension.' : 'Legacy experiment; no profitability claim'],
       [state.settings.htf_policy === 'multibar-v2' ? 'New closed-bar pattern positive / checks' : 'Raw entry checks positive / observed', `${n(checks?.signals)} / ${n(checks?.observed)}`],
       [state.settings.htf_policy === 'multibar-v2' ? 'Candidate + cost gate passed / checks' : 'Setup + cost checks passed / observed', `${n(checks?.cost_qualified)} / ${n(checks?.cost_observed)}`],
@@ -161,13 +161,13 @@ class StrategyReview {
       ['Working / terminal unfilled', `${program.orders.working} / ${program.orders.terminal_unfilled}`],
       [`Turnover incl. fee reserves · ${quote}`, n(program.turnover_with_fee_reserve)],
     ] : [['Program', 'No saved schedule for this strategy']];
-    if (program?.budget != null) execution.push(['DCA budget / unspent allowance · USD', `${n(program.budget)} / ${n(program.unspent_allowance)}`]);
+    if (program?.budget != null) execution.push(['DCA budget / unspent allowance (not free cash) · USD', `${n(program.budget)} / ${n(program.unspent_allowance)}`]);
     if (program?.parent_quantity != null) execution.push(['TWAP parent / unfilled native quantity', `${n(program.parent_quantity)} / ${n(program.unfilled_quantity)}`]);
     for (const [market, sides] of Object.entries(program?.markets || {})) for (const [side, totals] of Object.entries(sides)) execution.push([`${market} ${side} requested / filled native quantity`, `${n(totals.volume)} / ${n(totals.filled)}`]);
     this.rows('review-program', execution);
     const holdings = Object.entries(report.holdings), warning = holdings.length > 0 && !state.running;
     this.root.querySelector('#review-exposure-note').classList.toggle('warning', warning);
-    this.text('review-exposure-note', `${warning ? 'Paused or complete does not mean flat. ' : ''}${holdings.length ? 'Assets remain exposed to price changes. ' : 'No non-cash holdings recorded in this product. '}${report.working_orders} working order records in this product. Stop and daily-loss halts do not guarantee liquidation or a maximum loss. Local stops/deadlines run only while started and connected; DCA/TWAP do not create automatic sell plans.`);
+    this.text('review-exposure-note', `${warning ? 'Paused or complete does not mean flat. ' : ''}${holdings.length ? 'Holdings remain exposed. Local exits need a running connection; DCA/TWAP do not create automatic sell plans. ' : 'No non-cash holdings. '}${report.working_orders} working orders.`);
     this.rows('review-holdings', holdings.map(([asset, quantity]) => [asset, native ? String(quantity) : n(quantity)]));
   }
 }

@@ -47,7 +47,7 @@ class OKXOperations {
   changed() {
     this.proposal = null; this.$('confirmation').value = '';
     this.$('preview-data').textContent = '';
-    this.$('status').textContent = 'Not authorized. Run a new read-only preflight after changing terms.';
+    this.$('status').textContent = 'Preview required before authorization.';
     this.buttons();
   }
   buttons() {
@@ -77,8 +77,8 @@ class OKXOperations {
     if (!enabled) return;
     this.$('open').disabled = !connected || state.running;
     this.$('title').textContent = state.environment === 'demo' ? 'OKX Demo — virtual funds' : 'OKX Live — real funds';
-    this.$('notice').textContent = `${state.credentials_configured ? 'Credentials configured privately' : 'Credentials missing; see docs/exchanges/okx.md for private setup'}. Write gate ${state.write_gate ? 'enabled' : 'disabled'}; ${state.armed ? 'finite permission active' : 'unarmed'}. Account ${state.account_identity || 'unbound — preflight required'}. ${state.market_data?.status || 'Data unavailable'}. Monetary amounts use the selected asset, never interchangeable USD/stablecoin balances.`;
-    this.$('result').textContent = state.execution_cycle ? JSON.stringify({original_run: state.execution_cycle, latest_run_execution: state.execution_cycle_evidence, current_owned_balances: state.ledger?.balances, latest_account_reconciliation: state.reconciliation}, null, 2) : 'Not run / authorization required. Mocks and quotes do not establish hosted execution.';
+    this.$('notice').textContent = `${state.credentials_configured ? '' : 'Credentials missing. '}Write gate ${state.write_gate ? 'enabled' : 'disabled'} · ${state.armed ? 'armed' : 'unarmed'} · Account ${state.account_identity || 'unbound'} · Feed ${state.market_data?.status || 'unavailable'}.`;
+    this.$('result').textContent = state.execution_cycle ? JSON.stringify({original_run: state.execution_cycle, latest_run_execution: state.execution_cycle_evidence, current_owned_balances: state.ledger?.balances, latest_account_reconciliation: state.reconciliation}, null, 2) : 'Not run · authorization required.';
     this.buttons();
   }
   open(kind) {
@@ -106,7 +106,7 @@ class OKXOperations {
     if (body.kind === 'strategy') Object.assign(body, {budget: this.$('budget').value, buy_ceiling: this.$('buy').value, sell_floor: this.$('sell').value, max_orders: Number(this.$('max-orders').value), duration_seconds: Number(this.$('duration').value)});
     this.pending = true; this.proposal = null;
     this.$('preview-data').textContent = ''; this.$('confirmation').value = ''; this.buttons();
-    this.$('status').textContent = 'Read-only preflight; a fresh USD reference may take up to 75 seconds. Stop cancels the wait. No orders are authorized.';
+    this.$('status').textContent = 'Checking prices (up to 75 seconds). Stop cancels. No orders authorized.';
     try {
       const response = await this.request('okx-preview', body);
       this.renderState(response.state);
@@ -115,7 +115,7 @@ class OKXOperations {
       this.$('preview-data').textContent = JSON.stringify(Object.fromEntries(keys.map(k => [k, this.proposal[k]])), null, 2);
       this.$('confirmation').value = '';
       this.$('confirmation').placeholder = this.proposal.confirmation;
-      this.$('status').textContent = `Preflight completed; no orders submitted. Expires ${new Date(this.proposal.expires_at * 1000).toLocaleTimeString()}. Type the exact confirmation to authorize only these terms.${this.proposal.kind === 'twap' ? ' This does not reserve a price. Each window checks the unchanged limit again; a price-blocked window is skipped without retry.' : ''}${this.proposal.write_gate ? '' : ' Server write gate is disabled.'}`;
+      this.$('status').textContent = `No orders submitted. Preview expires ${new Date(this.proposal.expires_at * 1000).toLocaleTimeString()}.${this.proposal.ai_week ? ` OpenAI budget: $${this.proposal.ai_week.budget_usd} for this run.` : ''}${this.proposal.kind === 'twap' ? ' Preview does not reserve a price. Windows outside the limit are skipped without retry.' : ''}${this.proposal.write_gate ? '' : ' Server write gate is disabled.'}`;
     } catch (error) { this.showError(error.message); }
     finally { this.pending = false; this.buttons(); }
   }

@@ -34,7 +34,7 @@ test('account data loads explicitly as text using a read-only route', async () =
   assert.deepEqual(calls, [['accounts/spot-balances']]);
   assert.equal(view.body.children[0].children[0].textContent, data.rows[0][0]);
   assert.equal(view.body.children[0].children[1].textContent, '0');
-  assert.match(view.status.textContent, /Manual refresh; server cache up to 30s/);
+  assert.ok(view.status.textContent.includes(new Date(data.received * 1000).toLocaleString()));
   assert.equal(view.source.disabled, false);
   view.open();
   assert.equal(calls.length, 1);

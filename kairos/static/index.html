@@ -46,7 +46,7 @@
 <button id="settings-backdrop" type="button" tabindex="-1" aria-label="Close settings sidebar" hidden></button>
 <header class="desk-header">
   <h1 class="sr-only">Trading desk</h1>
-  <button id="market-open" class="market-heading" type="button" aria-haspopup="dialog" aria-controls="market-dialog" title="Choose chart market; does not change the bot"><span class="market-symbol"><span id="market-icons" aria-hidden="true"></span><strong id="market-title">BTC/USD</strong></span><span class="eyebrow">CHART MARKET <span class="icon icon-chevron" aria-hidden="true">▾</span></span></button>
+  <button id="market-open" class="market-heading" type="button" aria-haspopup="dialog" aria-controls="market-dialog" title="Choose chart market; does not change the bot"><span class="market-symbol"><span id="market-icons" aria-hidden="true"></span><span class="sr-only">Chart market:</span><strong id="market-title">BTC/USD</strong><span class="icon icon-chevron" aria-hidden="true">▾</span></span></button>
   <div class="metric market-price"><span>Mid price</span><strong id="price" title="Live bid/ask midpoint">—</strong></div>
   <div class="account-metrics" aria-label="Bot portfolio summary">
     <div class="metric"><span id="equity-label">Equity · USD</span><strong id="equity" aria-describedby="valuation-time">—</strong></div>
@@ -58,10 +58,10 @@
     </div>
   </div>
   <div class="header-controls">
-    <a href="/account" class="pill" title="Manage sign-in, security keys, or sign out">Account</a>
     <span id="mode-badge" class="pill">DRY-RUN</span>
     <button id="quick-stop" class="appearance-toggle" type="button" hidden aria-label="Stop the selected exchange and cancel tracked orders" title="Stop the selected exchange and cancel tracked orders"><span class="icon icon-stop icon-solid" aria-hidden="true">■</span></button>
     <button id="appearance-theme" class="appearance-toggle" type="button" aria-label="Switch to light theme" aria-haspopup="dialog" aria-controls="appearance-menu" popovertarget="appearance-menu" popovertargetaction="show" aria-expanded="false" aria-describedby="appearance-help" title="Switch to light theme · Right-click for color schemes"><span id="appearance-sun" class="icon icon-sun" aria-hidden="true">☀︎</span><span id="appearance-moon" class="icon icon-moon" aria-hidden="true" hidden>☾</span></button>
+    <a href="/account" class="appearance-toggle" aria-label="Account" title="Account: manage sign-in, security keys, or sign out"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false"><circle cx="12" cy="7.5" r="3.5"/><path d="M4 21v-2a8 6 0 0 1 16 0v2Z" stroke-linejoin="round"/></svg></a>
     <span id="appearance-help" class="sr-only">Right-click, press Arrow Down or Shift+F10, or touch and hold for color schemes.</span>
     <div id="appearance-menu" class="appearance-menu" popover="auto" role="dialog" aria-label="Color scheme">
       <label>Interface accent<select id="appearance-accent" size="4" title="Interface accent · shared server preference"><option value="violet">Violet</option><option value="green">Green</option><option value="red">Red</option><option value="blue">Blue</option></select></label>
@@ -87,7 +87,7 @@
         <div id="chart-ohlc" class="chart-ohlc" role="group" aria-label="Candle prices and change from open">
           <span title="Open">O <b data-candle="open">—</b></span><span title="High">H <b data-candle="high">—</b></span><span title="Low">L <b data-candle="low">—</b></span><span title="Close">C <b data-candle="close">—</b></span><span data-candle="change" title="Close minus open; percentage of open">—</span>
         </div>
-        <span id="chart-context" class="chart-context">Bot market</span>
+        <span id="chart-context" class="chart-context"></span>
       </div>
       <p id="fibonacci-status" class="fibonacci-status" role="status" hidden></p>
       <div class="chart-viewport">
@@ -96,7 +96,7 @@
           <button id="indicator-roll" type="button" aria-controls="indicator-rows" aria-expanded="true" aria-label="Hide indicator list" data-tip="Hide indicator list"><span class="icon icon-chevron" aria-hidden="true">⌄</span></button>
         </div>
         <p id="indicator-status" role="status" hidden></p>
-        <div class="chart-stage" tabindex="0" role="region" aria-label="Scrollable price and indicator panels"><svg id="chart" role="img" tabindex="0" aria-label="Selected market candlesticks with automatic strategy-bound Fibonacci references, optional chart-only indicators and native-unit volume. Drag to pan; Ctrl+scroll or two fingers to zoom. Scroll tall panels with one finger or the mouse wheel. Home or Reset chart to live shows recent candles."></svg></div>
+        <div class="chart-stage" tabindex="0" role="region" aria-label="Scrollable price and indicator panels" title="Drag to pan; Ctrl+scroll or pinch to zoom. Home returns to live."><svg id="chart" role="img" tabindex="0" aria-label="Selected market candlesticks with automatic strategy-bound Fibonacci references, optional chart-only indicators and native-unit volume. Drag to pan; Ctrl+scroll or two fingers to zoom. Scroll tall panels with one finger or the mouse wheel. Home or Reset chart to live shows recent candles."></svg></div>
         <div id="chart-navigation" class="chart-navigation" role="group" aria-label="Chart navigation">
           <button type="button" data-chart-action="zoom-out" aria-label="Zoom out" title="Zoom out" disabled><span class="icon icon-minus" aria-hidden="true">−</span></button>
           <button type="button" data-chart-action="zoom-in" aria-label="Zoom in" title="Zoom in" disabled><span class="icon icon-plus" aria-hidden="true">+</span></button>
@@ -105,11 +105,11 @@
           <button type="button" id="chart-follow" data-chart-action="follow" aria-label="Reset chart to live" title="Reset chart to live" hidden><span class="icon icon-restore" aria-hidden="true">↶</span></button>
         </div>
       </div>
-      <div class="chart-footer"><div class="market-info"><span id="bid-ask">Waiting for prices</span><span id="market-volume" hidden></span><span id="feed-age">—</span></div><p id="candle-status" class="muted" role="status">Loading candles…</p><span class="chart-help">Drag to pan · Ctrl+scroll or two fingers to zoom · crosshair for OHLCV</span></div>
+      <div class="chart-footer"><div class="market-info"><span id="bid-ask">Waiting for prices</span><span id="market-volume" hidden></span><span id="feed-age">—</span></div><p id="candle-status" class="muted" role="status">Loading candles…</p></div>
     </section>
 
     <section id="assessment-panel" class="panel assessment-panel" aria-labelledby="assessment-title">
-      <div class="panel-head"><h2 id="assessment-title"><span class="icon icon-brain" aria-hidden="true">◇</span> <span id="assessment-label">Jev assessment</span></h2><span id="assessment-kind" class="eyebrow">MODEL</span></div>
+      <div class="panel-head"><h2 id="assessment-title"><span class="icon icon-brain" aria-hidden="true">◇</span> <span id="assessment-label">Jev assessment</span></h2></div>
       <div class="assessment-market"><span id="bot-market-kind" class="eyebrow">BOT MARKET</span><button id="bot-market" type="button" title="Show the bot’s configured market on the chart">—</button></div>
       <div class="panel-scroll" tabindex="0" role="region" aria-label="Assessment details">
         <div class="decision"><strong id="decision">Waiting</strong><span id="confidence">—</span></div>
@@ -118,9 +118,9 @@
         <p id="decision-market" class="muted"></p>
         <p id="model-info" class="muted">No assessment yet.</p>
         <p id="htf-review-status" class="muted" role="status" hidden></p>
-        <details><summary>Current run results and signals</summary><p id="signal-counts" class="muted"></p><ul id="hold-reasons"></ul></details>
+        <details><summary>Run results</summary><p id="signal-counts" class="muted"></p><ul id="hold-reasons"></ul></details>
         <details><summary>Decision inputs</summary><pre id="decision-inputs">No assessment yet.</pre></details>
-        <p id="assessment-disclaimer" class="disclaimer">A model assessment is not a calibrated probability of trading profit.</p>
+        <p id="assessment-disclaimer" class="disclaimer">Confidence is not a probability of profit.</p>
       </div>
     </section>
 
@@ -138,13 +138,13 @@
       <div id="orders-view" class="dock-view" role="tabpanel" aria-labelledby="orders-tab">
         <div class="table-wrap" tabindex="0" role="region" aria-label="Bot orders">
           <table><thead><tr><th scope="col">Time</th><th scope="col">Mode / product</th><th scope="col">Market</th><th scope="col">Side</th><th scope="col">Limit</th><th scope="col">Requested</th><th scope="col">Filled</th><th scope="col">Fee</th><th scope="col">Status</th><th scope="col" class="order-actions"><span class="sr-only">Paper history actions</span></th></tr></thead><tbody id="orders"></tbody></table>
-          <div id="orders-empty" class="empty-state"><strong>No visible orders</strong><span>Orders appear here when the bot submits a trade. Enable Show archived to view archived paper orders.</span></div>
+          <div id="orders-empty" class="empty-state"><strong>No matching orders</strong></div>
         </div>
-        <div class="panel-note order-history-controls"><span>An accepted order is not a fill. History actions never reset balances.</span><label><input id="show-archived" type="checkbox"> Show archived <span id="archived-count">(0)</span></label></div>
+        <div class="panel-note order-history-controls"><label><input id="show-archived" type="checkbox"> Show archived <span id="archived-count">(0)</span></label></div>
       </div>
       <div id="activity-view" class="dock-view panel-scroll" role="tabpanel" aria-labelledby="activity-tab" tabindex="0" hidden><ol id="activity" class="activity" aria-label="Recent decisions, fills, and errors"></ol></div>
       <div id="portfolio-view" class="dock-view panel-scroll" role="tabpanel" aria-labelledby="portfolio-tab" tabindex="0" hidden>
-        <p id="portfolio-label" class="muted">Bot allocation only, not your full Kraken account.</p>
+        <p id="portfolio-label" class="muted">Bot allocation</p>
         <div id="holdings"></div><p id="margin-info" class="muted"></p>
         <div class="portfolio-meta"><span id="valuation-time">Not yet valued</span><span id="exposure-cap">—</span></div>
       </div>
@@ -154,10 +154,10 @@
           <option value="margin-balance">Spot margin collateral · USD</option><option value="margin-positions">Spot margin positions</option><option value="earn">Earn allocations</option>
           <option value="deposits">Deposit ledger · recent</option><option value="withdrawals">Withdrawal ledger · recent</option>
           <option value="futures-balances">Futures wallets</option><option value="futures-positions">Futures positions</option><option value="futures-orders">Futures open orders</option><option value="futures-fills">Recent futures fills</option>
-        </select></label><button id="account-refresh" type="button">Refresh</button></div>
-        <p id="account-status" class="panel-note" role="status">Read-only snapshots load when this tab opens. Credentials stay on the server.</p>
+        </select></label><button id="account-refresh" type="button" title="Manual refresh; snapshots may be cached for 30 seconds">Refresh</button></div>
+        <p id="account-status" class="panel-note" role="status">Loading snapshot…</p>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Read-only exchange account records"><table><thead id="account-head"></thead><tbody id="account-rows"></tbody></table></div>
-        <p class="panel-note">Exchange wallet snapshots, not bot allocations. Values retain venue/currency units; no pooled equity. Margin collateral overlaps the spot wallet. No conversions, transfers, withdrawals, or staking actions.</p>
+        <p class="panel-note">Exchange balances, not bot allocations. Spot and margin balances can overlap.</p>
       </div>
       <div id="equity-view" class="dock-view" role="tabpanel" aria-labelledby="equity-tab" hidden><div class="chart-stage"><svg id="equity-chart" role="img" tabindex="0" aria-label="Bot equity over time"></svg></div><p id="equity-note" class="panel-note">Session equity · USD · Includes trading fees · Marks updated each cycle</p></div>
     </section>
@@ -277,12 +277,9 @@
         <p id="review-status" class="muted">Read-only · awaiting engine state.</p>
         <h3>Readiness</h3><div id="review-readiness"></div>
         <h3>Entry checks and fills</h3><div id="review-funnel"></div>
-        <p class="muted">Checks may repeat the same setup; they are not independent opportunities. Order records include submission attempts, not necessarily broker acceptance. Filled and partial counts overlap.</p>
         <ol id="review-blockers" class="review-reasons"></ol>
         <h3>Costs and risk</h3><div id="review-costs"></div>
-        <p class="muted">Recorded estimates, not profit forecasts. Net target room already deducts its cost assumptions. Stops show price-only distance; fees, gaps and failed fills can worsen losses. Model confidence is not a probability of profit.</p>
         <h3>Program execution</h3><div id="review-program"></div>
-        <p class="muted">Claimed slots are not fills. Unspent allowance includes future/unfilled slices and planning fee reserves; it is not freely spendable cash. No automatic catch-up or rearming.</p>
         <h3>Retained assets</h3><p id="review-exposure-note" class="muted"></p><div id="review-holdings"></div>
       </div>
     </section>
@@ -290,7 +287,7 @@
 </main>
 <footer class="desk-footer">
   <button id="favorites-open" class="favorites-open" type="button" aria-haspopup="dialog" aria-controls="market-dialog"><span class="icon icon-star icon-solid" aria-hidden="true">★</span> Favorites</button>
-  <div id="watchlist" class="watchlist" role="region" aria-label="Favorite market prices" tabindex="0"><span class="muted">Star markets to watch their prices here.</span></div>
+  <div id="watchlist" class="watchlist" role="region" aria-label="Favorite market prices" tabindex="0"></div>
   <details class="safety-info"><summary>Safety notes</summary><div class="safety-popover">Stop cancels tracked orders; it does not sell holdings or close Futures positions. Loss limits stop new trading, not market losses. Never expose the backend port publicly.</div></details>
 </footer>
 <dialog id="chart-indicators" class="indicator-dialog" aria-labelledby="indicator-title" aria-describedby="indicator-help">
@@ -312,9 +309,8 @@
     </dl>
   </div>
 </dialog>
-<dialog id="indicator-config" class="indicator-dialog" aria-labelledby="indicator-config-title" aria-describedby="indicator-config-help">
+<dialog id="indicator-config" class="indicator-dialog" aria-labelledby="indicator-config-title">
   <div class="market-dialog-head"><h2 id="indicator-config-title">Configure indicator</h2><button type="button" data-config-cancel aria-label="Close indicator configuration"><span class="icon icon-close" aria-hidden="true">×</span></button></div>
-  <p id="indicator-config-help">Chart only · close-based calculations on supplied candles. These shared server-side chart settings never change strategy signals or execution.</p>
   <form id="indicator-config-form">
     <div id="indicator-fields"></div>
     <div class="indicator-config-actions"><button id="indicator-config-reset" type="button">Defaults</button><button type="button" data-config-cancel>Cancel</button><button type="submit">Apply</button></div>
@@ -336,24 +332,24 @@
     <label data-okx-strategy>Total order attempts · all markets<input id="okx-max-orders" type="number" min="1" max="100" step="1" value="4"></label>
     <label id="okx-allowance-label">Demo-only fallback planning allowance · bps<input id="okx-allowance" type="number" min="0.01" max="1000" step="any" placeholder="Blank: authenticated fee rates required"></label>
   </div>
-  <p class="muted">Cycles allow one entry attempt. TWAP and demo strategies use saved settings. Review every market, native-currency budget, price bound and order count before authorizing. Only AI week may call OpenAI within the displayed USD inference allowance. Stop and expiry retain holdings, not liquidate them. Demo post-only orders use local cancellation, not exchange-side expiry, and can remain open during an outage. No transfers, borrowing or automatic rearming.</p>
-  <button id="okx-preview" type="button">Run read-only preflight / preview</button>
+  <p class="muted">Stop and expiry do not liquidate holdings. Demo post-only orders can stay open while KAIROS is offline.</p>
+  <button id="okx-preview" type="button">Preview (read-only)</button>
   <p id="okx-status" role="status" class="muted" tabindex="-1"></p>
   <pre id="okx-preview-data" class="okx-preview-data" tabindex="0"></pre>
-  <label>Type the confirmation shown in the preview<input id="okx-confirmation" type="text" autocomplete="off" spellcheck="false"></label>
+  <label>Confirmation from preview<input id="okx-confirmation" type="text" autocomplete="off" spellcheck="false"></label>
   <div class="form-actions"><button id="okx-authorize" type="button" class="primary" disabled>Authorize this finite run</button></div>
 </dialog>
-<dialog id="market-dialog" class="market-dialog" aria-labelledby="market-dialog-title" aria-describedby="market-dialog-note">
-  <div class="market-dialog-head"><div><h2 id="market-dialog-title">Choose a chart market</h2><p id="market-dialog-note">Browse without changing the bot’s trading market.</p></div><button id="market-close" type="button" aria-label="Close market picker"><span class="icon icon-close" aria-hidden="true">×</span></button></div>
-  <label class="market-search"><span class="icon icon-search" aria-hidden="true">⌕</span><span class="sr-only">Search exchange markets</span><input id="market-search" type="search" placeholder="Search BTC, AAPLx or PF_XBTUSD" autocomplete="off" spellcheck="false"></label>
+<dialog id="market-dialog" class="market-dialog" aria-labelledby="market-dialog-title">
+  <div class="market-dialog-head"><h2 id="market-dialog-title">Chart markets</h2><button id="market-close" type="button" aria-label="Close market picker"><span class="icon icon-close" aria-hidden="true">×</span></button></div>
+  <label class="market-search"><span class="icon icon-search" aria-hidden="true">⌕</span><span class="sr-only">Search exchange markets</span><input id="market-search" type="search" placeholder="Search markets…" autocomplete="off" spellcheck="false"></label>
   <div class="market-filters" aria-label="Market filters"><button id="markets-all" type="button" aria-pressed="true">All markets</button><button id="markets-favorites" type="button" aria-pressed="false"><span class="icon icon-star" aria-hidden="true">☆</span> Favorites</button><label class="market-kind">Product<select id="market-kind"><option value="all">All products</option><option value="spot">Crypto spot</option><option value="margin">Margin-eligible crypto</option><option value="fx">FX spot</option><option value="xstocks">xStocks · tokenized</option><option value="futures">Futures</option></select></label><div class="market-feed-times"><span id="market-feed-status" role="status">Loading prices…</span><span id="market-change-status">Loading 24h change…</span></div></div>
   <div class="market-results" tabindex="0" role="region" aria-label="Search results"><table><thead><tr><th scope="col" aria-sort="ascending"><button class="market-sort" type="button" data-sort="symbol">Market <span class="sort-direction" aria-hidden="true">↑</span></button></th><th scope="col" aria-sort="none"><button class="market-sort" type="button" data-sort="last">Last price <span class="sort-direction" aria-hidden="true">↕</span></button></th><th scope="col" aria-sort="none"><button class="market-sort" type="button" data-sort="change_pct">24h change <span class="sort-direction" aria-hidden="true">↕</span></button></th><th scope="col" aria-sort="none"><button class="market-sort" type="button" data-sort="volume"><span id="market-volume-label">24h volume · USD</span> <span class="sort-direction" aria-hidden="true">↕</span></button></th><th scope="col"><span class="sr-only">Favorite</span></th></tr></thead><tbody id="market-rows"></tbody></table><p id="market-empty" class="empty-state" hidden>No matching markets.</p></div>
   <p id="market-count" class="panel-note" hidden></p>
+  <details id="market-source-details" class="panel-note" hidden><summary>Feed details</summary><p id="market-source-note"></p></details>
   <p id="market-source-status" class="warning" role="status" hidden></p>
   <p id="market-storage-status" class="warning" role="status" hidden></p>
-  <p id="favorite-order-help" class="panel-note" hidden>Drag a handle to reorder the footer. Or click a handle, then another to move before it. Focus a handle and use ↑ ↓ to move; Esc cancels.</p>
+  <p id="favorite-order-help" class="panel-note" hidden>Reorder: drag, select two handles, or use ↑ ↓. Esc cancels.</p>
   <span id="favorite-order-status" class="sr-only" role="status"></span>
-  <p class="panel-note">↑ ↓ Navigate · Enter Select · Esc Close · Quotes refresh about every 10s; spot/xStocks 24h change about every minute. Market volume is USD turnover; candle volume keeps native units. — means unavailable. Favorites and their order are saved on the server across your devices.</p>
 </dialog>
 </body>
 </html>
