@@ -663,7 +663,14 @@ async def lifecycle(app):
             app,
             store,
             {
-                "kraken": lambda publish: Engine(store, kraken, None, publish, futures=futures),
+                "kraken": lambda publish: Engine(
+                    store,
+                    kraken,
+                    None,
+                    publish,
+                    futures=futures,
+                    stop_control=app["restart_control"],
+                ),
                 "alpaca": alpaca_engine,
                 "okx": lambda publish: OKXEngine(
                     okx_stores["okx"],

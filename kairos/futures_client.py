@@ -37,7 +37,7 @@ class FuturesTrading(Futures):
             raise SafetyError("Futures endpoint is not an authorized read")
         return await self.request(method, params)
 
-    async def request(self, method, params=None, *, history=False):
+    async def request(self, method, params=None, *, history=False, before_send=None):
         if history:
             if method not in {"orders", "executions", "account-log"}:
                 raise SafetyError("Unsupported Futures history endpoint")
@@ -50,6 +50,8 @@ class FuturesTrading(Futures):
         private = history or method not in self.PUBLIC
         if method in self.WRITES and not self.allow_live:
             raise SafetyError("Futures writes disabled")
+        if method == "sendorder" and before_send is None:
+            raise SafetyError("Futures submission requires a Stop guard")
         post = urlencode(params or {})
         headers = {}
         if private:
@@ -71,6 +73,8 @@ class FuturesTrading(Futures):
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         async with self.lock:
             await asyncio.sleep(max(0, 0.2 - (time.monotonic() - self.last_request)))
+            if before_send is not None:
+                before_send()
             self.last_request = time.monotonic()
             try:
                 async with self.session.request(

@@ -39,7 +39,7 @@ class Kraken:
         self.pairs = {}
         self.market_data = PublicMarketData(self)
 
-    async def request(self, method, params=None, private=False):
+    async def request(self, method, params=None, private=False, *, before_send=None):
         """No automatic retries: a timed-out write may already have reached Kraken."""
         if private and method not in {
             "BalanceEx",
@@ -55,6 +55,8 @@ class Kraken:
         }:
             if method not in {"AddOrder", "CancelOrder"} or not self.allow_live:
                 raise SafetyError("Exchange write is not authorized")
+        if private and method == "AddOrder" and before_send is None:
+            raise SafetyError("Spot submission requires a Stop guard")
         params = dict(params or {})
         headers = {}
         path = f"/0/{'private' if private else 'public'}/{method}"
@@ -82,6 +84,8 @@ class Kraken:
                     headers["Content-Type"] = "application/json"
             else:
                 encoded = None
+            if before_send is not None:
+                before_send()
             try:
                 async with self.session.request(
                     "POST" if private else "GET",
@@ -309,10 +313,10 @@ class Kraken:
             "Uncertain order not found. Keep stopped; reconcile its client ID with Kraken"
         )
 
-    async def add(self, params):
+    async def add(self, params, *, before_send):
         if not self.allow_live:
             raise SafetyError("Live exchange writes are disabled by ALLOW_LIVE_TRADING")
-        return await self.request("AddOrder", params, True)
+        return await self.request("AddOrder", params, True, before_send=before_send)
 
     async def cancel(self, txid):
         if not self.allow_live:

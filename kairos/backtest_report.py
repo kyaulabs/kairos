@@ -5,6 +5,7 @@ import json
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
+from urllib.parse import quote
 
 from kairos.domain import dec
 
@@ -23,16 +24,30 @@ def instant(ts):
     )
 
 
+class _Markup(str):
+    """HTML emitted by trusted formatting helpers, never by imported data."""
+
+
+def html_value(value):
+    return value if isinstance(value, _Markup) else escape(str(value))
+
+
+def case_link(index, label):
+    return _Markup(f'<a href="#case-{index}">{escape(label)}</a>')
+
+
 def number(value, *, percent=False, signed=False):
     value = dec(value)
     css = "positive" if value > 0 else "negative" if value < 0 else "muted"
     text = f"{value:+.2f}" if signed else f"{value:.2f}"
-    return f'<span class="{css if signed else ""}">{text}{"%" if percent else ""}</span>'
+    return _Markup(f'<span class="{css if signed else ""}">{text}{"%" if percent else ""}</span>')
 
 
 def table(headers, rows, caption=""):
     heading = "".join(f'<th scope="col">{escape(h)}</th>' for h in headers)
-    body = "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{html_value(cell)}</td>" for cell in row) + "</tr>" for row in rows
+    )
     title = f"<caption>{escape(caption)}</caption>" if caption else ""
     return f'<div class="table-scroll"><table>{title}<thead><tr>{heading}</tr></thead><tbody>{body}</tbody></table></div>'
 
@@ -86,7 +101,7 @@ def equity_chart(case, index):
         height = y(value)
         grid += f'<line class="grid" x1="64" x2="960" y1="{height:.2f}" y2="{height:.2f}"/><text x="56" y="{height + 4:.2f}" text-anchor="end">{value:+.2f}%</text>'
     return f'''<svg class="chart" viewBox="0 0 1000 280" role="img" aria-labelledby="chart-{index}">
-<title id="chart-{index}">Daily marked return, {escape(case.get("signal_version", ""))} {escape(case["policy"])}, {case["minutes"]} minutes, {escape(case["scenario"]["name"])}</title>
+<title id="chart-{index}">Daily marked return, {escape(case.get("signal_version", ""))} {escape(case["policy"])}, {html_value(case["minutes"])} minutes, {escape(case["scenario"]["name"])}</title>
 {grid}<line class="baseline" x1="64" x2="960" y1="{y(0):.2f}" y2="{y(0):.2f}"/>
 <polyline class="equity" points="{points}"/><text x="64" y="268">{stamp(start)}</text>
 <text x="960" y="268" text-anchor="end">{stamp(end)}</text></svg>
@@ -126,14 +141,14 @@ def render(report, json_name):
         )
         comparison.append(
             [
-                f'<a href="#case-{index}">{escape(label)}</a>',
+                case_link(index, label),
                 str(case["entry_attempts"]),
                 str(case["completed_trades"]),
                 number(case["net_return_pct"], percent=True, signed=True),
                 number(case["path_drawdown_pct"], percent=True),
                 number(case["paid_fees"]),
                 f"{coverage:.2f}%",
-                escape(state),
+                state,
             ]
         )
         activity = case.get("activity")
@@ -142,7 +157,7 @@ def render(report, json_name):
             idle = activity["longest_idle_hours"]
             activity_rows.append(
                 [
-                    f'<a href="#case-{index}">{escape(label)}</a>',
+                    case_link(index, label),
                     str(activity["signals"]),
                     f"{activity['signals_per_day']:.2f}",
                     f"{activity['filled_entries_per_day']:.2f}",
@@ -154,7 +169,7 @@ def render(report, json_name):
             activity_metrics = (
                 '<h3>Trading activity</h3><div class="metrics">'
                 + "".join(
-                    f'<div class="metric"><span>{escape(name)}</span><strong>{value}</strong></div>'
+                    f'<div class="metric"><span>{escape(name)}</span><strong>{html_value(value)}</strong></div>'
                     for name, value in [
                         ("Valid setups", str(activity["signals"])),
                         ("Signals / day", f"{activity['signals_per_day']:.2f}"),
@@ -187,7 +202,7 @@ def render(report, json_name):
             economy = diagnostics["economics"]
             economics_rows.append(
                 [
-                    f'<a href="#case-{index}">{escape(label)}</a>',
+                    case_link(index, label),
                     str(economy["filled_plans"]),
                     str(economy.get("economic_rejections", 0)),
                     str(economy["nonpositive_target_reward"]),
@@ -210,8 +225,8 @@ def render(report, json_name):
                     [
                         instant(c.get("armed_at")),
                         instant(c.get("confirmed_at")),
-                        escape(str(c.get("confirmation_bars", "—"))),
-                        escape(c["outcome"]),
+                        c.get("confirmation_bars", "—"),
+                        c["outcome"],
                         number(c["entry_economics"]["net_planned_R"], signed=True)
                         if c.get("entry_economics", {}).get("net_planned_R") is not None
                         else "—",
@@ -235,11 +250,9 @@ def render(report, json_name):
                 [
                     [
                         instant(e["first_trigger"]["observed_at"] if e["first_trigger"] else None),
-                        escape(
-                            e["first_trigger"]["reason"] if e["first_trigger"] else "Still held"
-                        ),
-                        str(e["IOC_attempts"]),
-                        escape(str(e["last_fill_delay_seconds"])),
+                        e["first_trigger"]["reason"] if e["first_trigger"] else "Still held",
+                        e["IOC_attempts"],
+                        e["last_fill_delay_seconds"],
                         number(e["average_exit_fill_price"])
                         if e["average_exit_fill_price"] is not None
                         else "—",
@@ -266,26 +279,26 @@ def render(report, json_name):
         )
         gates = table(
             ["Check", "Windows"],
-            [[escape(k), str(v)] for k, v in case["gate_counts"].items()],
+            list(case["gate_counts"].items()),
             "One observation per assessed native window; gate failures overlap.",
         )
         lifecycle = (
             table(
                 ["Setup lifecycle", "Count"],
-                [[escape(k), str(v)] for k, v in activity.get("setup_lifecycle", {}).items()],
+                list(activity["setup_lifecycle"].items()),
             )
             if activity and activity.get("setup_lifecycle")
             else ""
         )
         risk_notice = (
-            f'<p class="warning">Bot-managed stops, not native attached orders. Planned risk cap: {escape(risk["percent"])}% including assumed fees/slippage. Largest requested stop risk: {number(risk["max_requested_stop_risk"])} · filled stop risk: {number(risk["max_filled_stop_risk"])} · largest marked/realized position loss: {number(risk["max_observed_position_loss"])} · budget breaches: {risk["budget_breaches"]}. Stop execution overruns: {risk["stop_execution_overruns"]}. This is not a guaranteed loss cap.</p>'
+            f'<p class="warning">Bot-managed stops, not native attached orders. Planned risk cap: {escape(risk["percent"])}% including assumed fees/slippage. Largest requested stop risk: {number(risk["max_requested_stop_risk"])} · filled stop risk: {number(risk["max_filled_stop_risk"])} · largest marked/realized position loss: {number(risk["max_observed_position_loss"])} · budget breaches: {html_value(risk["budget_breaches"])}. Stop execution overruns: {html_value(risk["stop_execution_overruns"])}. This is not a guaranteed loss cap.</p>'
             if risk
             else ""
         )
         reasons = table(
             ["Decision reason", "Checks"],
             [
-                [escape(k), str(v)]
+                [k, v]
                 for k, v in sorted(case["decision_reasons"].items(), key=lambda item: -item[1])
             ],
         )
@@ -297,7 +310,7 @@ def render(report, json_name):
                         stamp(t["opened_at"]),
                         stamp(t["closed_at"]),
                         number(t["net_pnl"], signed=True),
-                        escape(t["reason"] or "Unknown"),
+                        t["reason"] or "Unknown",
                     ]
                     for t in case["trades"][-200:]
                 ],
@@ -310,14 +323,14 @@ def render(report, json_name):
             else "<p>No completed owned lineages.</p>"
         )
         metrics = "".join(
-            f'<div class="metric"><span>{escape(name)}</span><strong>{value}</strong></div>'
+            f'<div class="metric"><span>{escape(name)}</span><strong>{html_value(value)}</strong></div>'
             for name, value in [
                 ("Net return", number(case["net_return_pct"], percent=True, signed=True)),
                 ("Path drawdown", number(case["path_drawdown_pct"], percent=True)),
                 ("Closed trades", str(case["completed_trades"])),
                 ("Fees · quote", number(case["paid_fees"])),
                 ("Time in market", number(case["time_in_market_pct"], percent=True)),
-                ("Retained quantity", escape(case["retained_quantity"])),
+                ("Retained quantity", case["retained_quantity"]),
             ]
         )
         coverage_notice = (
@@ -345,7 +358,7 @@ def render(report, json_name):
 <p class="muted">Full-allocation holding reference: {number(case["full_allocation_holding_return_pct"], percent=True, signed=True)}.
 Not exposure-matched: this strategy uses an order cap of {escape(case["settings"]["order_size"])} and exposure cap of {escape(case["settings"]["max_exposure"])}.</p>
 {annual}<details><summary>Why it traded—or waited</summary>{lifecycle}<div class="columns"><div>{gates}</div><div>{reasons}</div></div>
-<p>{"Valid closed-bar setups" if activity else "Distinct multi-bar candidates"}: {case["distinct_candidates"]} · Filled entry orders: {case["filled_entry_orders"]} · Unfilled entry orders: {case["unfilled_entry_orders"]}</p></details>
+<p>{"Valid closed-bar setups" if activity else "Distinct multi-bar candidates"}: {html_value(case["distinct_candidates"])} · Filled entry orders: {html_value(case["filled_entry_orders"])} · Unfilled entry orders: {html_value(case["unfilled_entry_orders"])}</p></details>
 {diagnostic_tables}<details><summary>Closed trades</summary>{trades}</details>
 <details><summary>Exact configuration and assumptions</summary><pre>{escape(json.dumps(configuration, indent=2))}</pre></details></section>""")
     assumptions = "".join(f"<li>{escape(item)}</li>" for item in report["assumptions"])
@@ -377,7 +390,7 @@ Not exposure-matched: this strategy uses an order cap of {escape(case["settings"
             v1, v2 = pair["v1"], pair["v2"]
             paired_rows.append(
                 [
-                    escape(f"{pair['policy']} · {pair['minutes']}m"),
+                    f"{pair['policy']} · {pair['minutes']}m",
                     f"{v1['signals']} / {v2['signals']}",
                     f"{v1['filled_entries']} / {v2['filled_entries']}",
                     f"{v1['active_days']} / {v2['active_days']}",
@@ -399,6 +412,7 @@ Not exposure-matched: this strategy uses an order cap of {escape(case["settings"
         )
     )
     return f'''<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>KAIROS · {title}</title>
 <style>{palette}\n{css}</style></head><body><main>
 <header><img class="logo" src="data:image/svg+xml;base64,{logo}" alt="KAIROS"><div><div class="eyebrow">Historical strategy research</div>
@@ -408,7 +422,7 @@ Not exposure-matched: this strategy uses an order cap of {escape(case["settings"
 Positive results need robustness checks; low activity and losses remain visible.</p></div>
 {paired_panel}{activity_panel}{economics_panel}<section class="panel"><h2>Comparison</h2>{table(["Policy · interval · scenario", "Attempts", "Trades", "Net return", "Drawdown", "Fees", "Minute coverage", "Status"], comparison)}
 <p class="muted">Base and stress vary the assumed price path, spread, slippage and liquidity. Neither reconstructs actual fills. A small sample is not proof of an edge.</p>
-<p><a href="{escape(json_name, quote=True)}">Complete JSON audit data</a></p></section>
+<p><a href="{quote(json_name, safe="")}">Complete JSON audit data</a></p></section>
 {"".join(sections)}<section class="panel"><h2>What this test does—and does not establish</h2><ul>{assumptions}</ul>
 <details><summary>Source and code identity</summary><pre>{escape(json.dumps({k: v for k, v in report.items() if k != "cases"}, indent=2))}</pre></details></section>
 <footer>KAIROS · local historical research · self-contained report · no remote assets or trading controls</footer>

@@ -15,7 +15,7 @@ CHECKPOINT = "restart-checkpoint"
 
 
 class StopRevoked(SafetyError):
-    """The gateway durably accepted Stop; the worker watcher owns final reporting."""
+    """An action's Stop authorization no longer permits execution."""
 
 
 class Control:
@@ -103,6 +103,9 @@ class Control:
             self.write(value)
             return value["generation"]
 
-    def matches(self, checkpoint):
+    def stamp(self):
         current = self.read()
-        return all(checkpoint.get(key) == current[key] for key in ("epoch", "generation"))
+        return {key: current[key] for key in ("epoch", "generation")}
+
+    def matches(self, checkpoint):
+        return all(checkpoint.get(key) == value for key, value in self.stamp().items())

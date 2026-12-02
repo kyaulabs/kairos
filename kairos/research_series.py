@@ -48,6 +48,59 @@ STEPS = (
 )
 
 
+def read_checkpoint(path):
+    """Keep imported counts typed before comparison or reporting."""
+
+    def check_counts(values, section):
+        if any(type(value) is not int or value < 0 for value in values):
+            raise SafetyError(
+                f"Invalid checkpoint: {section} must contain nonnegative integer counts"
+            )
+
+    with path.open() as source:
+        saved = json.load(source)
+    try:
+        if not isinstance(saved["cases"], list):
+            raise TypeError
+        for case in saved["cases"]:
+            check_counts(
+                (
+                    case[key]
+                    for key in (
+                        "observed_minutes",
+                        "missing_minutes",
+                        "distinct_candidates",
+                        "entry_attempts",
+                        "filled_entry_orders",
+                        "unfilled_entry_orders",
+                        "completed_trades",
+                    )
+                ),
+                "case",
+            )
+            for key in ("gate_counts", "decision_reasons"):
+                check_counts(case[key].values(), key)
+            activity = case["activity"]
+            check_counts((activity["signals"], activity["days_with_fills"]), "activity")
+            for key in ("setup_lifecycle", "signals_by_day", "fills_by_day"):
+                check_counts(activity.get(key, {}).values(), key)
+            risk = case["risk"]
+            check_counts((risk["budget_breaches"], risk["stop_execution_overruns"]), "risk")
+            diagnostics = case["diagnostics"]
+            check_counts(
+                (
+                    v
+                    for k, v in diagnostics["economics"].items()
+                    if k not in {"note", "median_net_planned_R"}
+                ),
+                "entry economics",
+            )
+            check_counts((e["IOC_attempts"] for e in diagnostics["exits"]), "exits")
+    except (AttributeError, KeyError, TypeError):
+        raise SafetyError("Invalid checkpoint case structure") from None
+    return saved
+
+
 def digest(content):
     return hashlib.sha256(content).hexdigest()
 
@@ -594,7 +647,7 @@ def main():
             (stage_dir / "research_signals.py").write_text(trial_signal)
             (stage_dir / "research_backtest.py").write_text(trial_runner)
             if role == "baseline" and args.resume_baseline:
-                saved = json.loads(args.resume_baseline.read_text())
+                saved = read_checkpoint(args.resume_baseline)
                 frozen = saved["predeclared_series"]
                 for k in ("archive_sha256", "signal_sha256", "executor_sha256", "window"):
                     assert frozen[k] == declaration[k], ("resume", k)
@@ -647,7 +700,7 @@ def main():
             else:
                 control = accepted
                 report["cases"] = [{**c, "signal_version": "v1"} for c in control]
-            saved_step = json.loads(args.resume_step.read_text()) if args.resume_step else None
+            saved_step = read_checkpoint(args.resume_step) if args.resume_step else None
             if saved_step and saved_step["trial"]["name"] == name:
                 assert (
                     saved_step["predeclared_series"]["archive_sha256"]

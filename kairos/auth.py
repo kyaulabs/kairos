@@ -2,10 +2,12 @@
 
 import asyncio
 import hmac
+import os
 import secrets
 import sqlite3
 import time
 from collections import deque
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -25,6 +27,8 @@ from kairos.auth_store import Identities
 FILES = Path(__file__).parent / "static"
 SESSION_TTL = 12 * 3600
 CHALLENGE_TTL = 120
+SESSIONS_PER_USER = 8
+MAX_SESSIONS = 256
 LOGIN_BRAND = ("palette.css", "kairos-wordmark-on-light.svg", "kairos-wordmark-on-dark.svg")
 PUBLIC = {"login", "login-js", "login-css", "password-login", "login-begin", "key-finish"} | {
     "login-brand-" + Path(name).stem for name in LOGIN_BRAND
@@ -49,7 +53,7 @@ async def payload(request):
 
 
 class Login:
-    def __init__(self, directory, origin):
+    def __init__(self, directory, origin, *, trust_local_proxy=False):
         url = urlsplit(origin)
         if (
             not url.hostname
@@ -76,9 +80,12 @@ class Login:
         self.store = Identities(directory)
         self.sessions = {}
         self.flows = {}
-        self.password_attempts = deque()
-        self.lookup_attempts = deque()
-        self.hashing = asyncio.Lock()
+        self.trust_local_proxy = trust_local_proxy
+        self.password_attempts = {}
+        self.lookup_attempts = {}
+        self.reauth_attempts = {}
+        self.public_hashes = set()
+        self.reauth_hashes = set()
 
     def set_cookie(self, response, name, token, ttl):
         response.set_cookie(
@@ -94,46 +101,86 @@ class Login:
         return None
 
     def signed_in(self, request, user, key=None):
+        now = time.monotonic()
+        for token in tuple(self.sessions):
+            if self.sessions[token]["until"] <= now:
+                del self.sessions[token]
+        # A browser explicitly replaces the session whose cookie it presents.
         self.sessions.pop(request.cookies.get(self.cookie), None)
-        # Cap abandoned sessions and keep no reusable cookie in a database or log.
-        if len(self.sessions) >= 256:
-            del self.sessions[next(iter(self.sessions))]
+        owned = [t for t, s in self.sessions.items() if s["user"] == user["id"]]
+        if len(owned) >= SESSIONS_PER_USER:
+            del self.sessions[owned[0]]
+        elif len(self.sessions) >= MAX_SESSIONS:
+            raise web.HTTPTooManyRequests(text="Session capacity reached; try again later")
         token = secrets.token_urlsafe(32)
         self.sessions[token] = {
             "user": user["id"],
             "name": user["name"],
             "key": key,
             "csrf": secrets.token_urlsafe(32),
-            "until": time.monotonic() + SESSION_TTL,
+            "until": now + SESSION_TTL,
         }
         result = web.json_response({"ok": True})
         self.set_cookie(result, self.cookie, token, SESSION_TTL)
         self.set_cookie(result, self.flow_cookie, "", 0)
         return result
 
-    @staticmethod
-    def rate_limit(attempts, limit):
-        # The proxy is typically the only peer. Don't trust client-supplied IP headers.
-        now = time.monotonic()
-        while attempts and attempts[0] <= now - 60:
-            attempts.popleft()
-        if len(attempts) >= limit:
-            raise web.HTTPTooManyRequests(text="Too many attempts; try again later")
-        attempts.append(now)
+    def client(self, request):
+        peer = ip_address(request.remote) if request.remote else None
+        forwarded = request.headers.getall("X-Forwarded-For", [])
+        # Opt in only when the loopback proxy replaces this header with a single address.
+        if self.trust_local_proxy and peer and peer.is_loopback and len(forwarded) == 1:
+            try:
+                return str(ip_address(forwarded[0]))
+            except ValueError:
+                pass
+        return str(peer)
 
-    async def verify_password(self, username, password):
-        if self.hashing.locked():
-            raise web.HTTPTooManyRequests(text="Too many password attempts; try again later")
-        self.rate_limit(self.password_attempts, 12)
+    @staticmethod
+    def rate_limit(buckets, *limits):
+        now = time.monotonic()
+        for key, attempts in tuple(buckets.items()):
+            while attempts and attempts[0] <= now - 60:
+                attempts.popleft()
+            if not attempts:
+                del buckets[key]
+        if len(buckets) + sum(key not in buckets for key, _ in limits) > 4096 or any(
+            len(buckets.get(key, ())) >= limit for key, limit in limits
+        ):
+            raise web.HTTPTooManyRequests(text="Too many attempts; try again later")
+        for key, _ in limits:
+            buckets.setdefault(key, deque()).append(now)
+
+    async def verify_password(self, request, username, password, *, reauth=False):
+        if reauth:
+            active, key, capacity = self.reauth_hashes, username, 1
+            self.rate_limit(self.reauth_attempts, (key, 12))
+        else:
+            active, key, capacity = self.public_hashes, self.client(request), 2
+            self.rate_limit(self.password_attempts, (key, 24), ((key, username), 12))
+        # No unbounded waiters, and one public client cannot occupy both public slots.
+        if len(active) >= capacity or key in active:
+            raise web.HTTPTooManyRequests(text="Password verification busy; try again shortly")
         row = self.store.user(username)
-        async with self.hashing:
-            if not await asyncio.to_thread(self.store.password_matches, row, password):
-                raise web.HTTPUnauthorized(text="Sign-in or password verification failed")
+        active.add(key)
+        job = asyncio.create_task(asyncio.to_thread(self.store.password_matches, row, password))
+
+        def finished(task):
+            active.remove(key)
+            if not task.cancelled():
+                task.exception()
+
+        job.add_done_callback(finished)
+        # A disconnected browser cannot free a slot while scrypt is still running.
+        if not await asyncio.shield(job):
+            raise web.HTTPUnauthorized(text="Sign-in or password verification failed")
         return row
 
     async def password(self, request):
         body = await payload(request)
-        row = await self.verify_password(field(body, "username", 64), field(body, "password", 256))
+        row = await self.verify_password(
+            request, field(body, "username", 64), field(body, "password", 256)
+        )
         return self.signed_in(request, row)
 
     async def logout(self, request):
@@ -157,11 +204,14 @@ class Login:
         now = time.monotonic()
         while self.flows and next(iter(self.flows.values()))["until"] <= now:
             del self.flows[next(iter(self.flows))]
-        if len(self.flows) >= 256:
+        owner = self.client(request) if kind == "login" else self.session(request)["user"]
+        pending = [flow for flow in self.flows.values() if flow["kind"] == kind]
+        if len(pending) >= 256 or sum(flow["owner"] == owner for flow in pending) >= 8:
             raise web.HTTPTooManyRequests(text="Too many pending security-key requests")
         token = secrets.token_urlsafe(32)
         self.flows[token] = {
             "kind": kind,
+            "owner": owner,
             "user": user,
             "state": state,
             "until": now + CHALLENGE_TTL,
@@ -185,7 +235,8 @@ class Login:
 
     async def begin_login(self, request):
         username = field(await payload(request), "username", 64)
-        self.rate_limit(self.lookup_attempts, 30)
+        client = self.client(request)
+        self.rate_limit(self.lookup_attempts, (client, 30), ((client, username), 12))
         user = self.store.user(username)
         keys = self.store.keys(user["id"]) if user else []
         if not keys:
@@ -236,7 +287,9 @@ class Login:
         session = self.session(request)
         if not session:
             raise web.HTTPUnauthorized(text="Session ended")
-        await self.verify_password(session["name"], field(body, "password", 256))
+        await self.verify_password(
+            request, session["name"], field(body, "password", 256), reauth=True
+        )
         if self.session(request) is not session:
             raise web.HTTPUnauthorized(text="Session ended")
         return session
@@ -349,7 +402,11 @@ async def require_session(request, handler):
 
 
 def install(app, directory):
-    login = app["login"] = Login(directory, app["origin"])
+    login = app["login"] = Login(
+        directory,
+        app["origin"],
+        trust_local_proxy=os.environ.get("TRUST_LOCAL_PROXY", "false").lower() == "true",
+    )
 
     async def close(_):
         login.store.close()

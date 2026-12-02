@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import time
+import uuid
 
 from kairos import demo_week, diagnostics, meta_strategy, programs
 from kairos import okx_account as native
@@ -72,12 +73,25 @@ class OKXEngine(Engine):
         self.operation_task = None
         self.restart_control = restart_control
         self.restart_generation = None
+        self.preview_incarnation = uuid.uuid4().hex
         self.account_info = None
         self.account_snapshot = None
         self.account_checked = 0
         self.recovery_required = bool(self.orders(active=True))
         self.client = client
         client.write_guard = self.write_guard
+
+    def preview_scope(self):
+        return {
+            "generation": self.stop_generation,
+            "incarnation": self.preview_incarnation,
+            "stop_stamp": self.restart_control.stamp() if self.restart_control else None,
+        }
+
+    def preview_current(self, proposal):
+        return not self.shutting_down and all(
+            proposal.get(key) == value for key, value in self.preview_scope().items()
+        )
 
     def resolve(self, name):
         return self.client.resolve(name)  # No symbol-only/other-currency fallback.
@@ -719,7 +733,7 @@ class OKXEngine(Engine):
             "pxAmendType": "0",
         }
 
-    async def submit_spot(self, order, *, program=None, review=None):
+    async def submit_spot(self, order, *, program=None, review=None, stop_scope):
         scope = self.permission()
         deadline = min(scope["deadline"], program["deadline"]) if program else scope["deadline"]
         if review is not None:
@@ -1095,6 +1109,7 @@ class OKXEngine(Engine):
                     raise SafetyError(
                         "Stop OKX before restarting its read-only data/reconciliation services"
                     )
+                self.preview_incarnation = uuid.uuid4().hex
                 await self.client.market_data.close()
                 await self.initialize()
                 return

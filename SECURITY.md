@@ -11,8 +11,8 @@ This document outlines security procedures and general policies.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.0.0   | :white_check_mark: |
-| < 1.0.0 | :x:                |
+| [Latest stable release](https://github.com/kyaulabs/kairos/releases/latest) | :white_check_mark: |
+| Earlier releases | :x: |
 
 ## Reporting a Bug
 
