@@ -292,7 +292,7 @@ class MarketPicker {
     const shown = this.exchange === 'alpaca' && !this.favoritesOnly ? matches.slice(0, 100) : matches;
     const count = document.getElementById('market-count');
     count.hidden = shown.length === matches.length;
-    count.textContent = `Showing ${shown.length} of ${matches.length} markets. Search by ticker or company to narrow the list.`;
+    count.textContent = `${shown.length} of ${matches.length} markets`;
     for (const market of shown) {
       const row = document.createElement('tr');
       row.classList.toggle('selected-market', market.id === this.selected);
@@ -363,10 +363,6 @@ class MarketPicker {
       button.addEventListener('click', () => this.choose(market));
       fragment.append(button);
     }
-    if (!this.favorites.length) {
-      const hint = document.createElement('span'); hint.className = 'muted';
-      hint.textContent = 'Star markets to watch their prices here.'; fragment.append(hint);
-    }
     this.watchlist.replaceChildren(fragment);
     this.updateFreshness();
     if (focusedId) [...this.watchlist.children].find(button => button.dataset.watch === focusedId)?.focus({preventScroll: true});
@@ -413,7 +409,9 @@ class MarketPicker {
         errors.push(...(data.errors || []));
         this.error = errors.length ? 'Some feeds unavailable' : '';
         const status = document.getElementById('market-source-status');
-        status.textContent = [data.note, ...errors].filter(Boolean).join(' · '); status.hidden = !status.textContent;
+        status.textContent = errors.join(' · '); status.hidden = !status.textContent;
+        document.getElementById('market-source-note').textContent = data.note || '';
+        document.getElementById('market-source-details').hidden = !data.note;
         this.catalogChanged(this.markets);
         this.renderRows(); this.renderFooter();
         return true;

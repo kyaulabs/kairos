@@ -96,10 +96,11 @@ test('real D3 renders model, missing data, program and band instruments without 
   assert.equal(root.querySelectorAll('path').length,0);
   assert.ok(root.querySelectorAll('text').some(node=>node.textContent==='RISING TREND'));
   view.render(null,{...state,settings:{...state.settings,strategy:'twap',twap_slices:12} },[],{scheduled:true});
-  assert.match(root.querySelector('svg').getAttribute('aria-label'),/Claimed slots/);
+  assert.equal(root.querySelector('svg'),null); // No schedule: don't invent an execution summary.
   const program = {status:'complete', next_slot:2, skipped_slots:0, orders:0, config:{twap_slices:2}, execution:{outcome:'no_fills', orders:{filled:0}, guard_skipped_slots:2, skip_evidence:[{message:'Skipped TWAP slot: parent limit is not marketable'}]}};
   const originalProgram = JSON.stringify(program);
   view.render(null,{...state,settings:{...state.settings,strategy:'twap',twap_slices:12},program},[],{scheduled:true});
+  assert.match(root.querySelector('svg').getAttribute('aria-label'),/Claimed slots/);
   assert.ok(root.querySelectorAll('text').some(n=>n.textContent==='0 ORDERS WITH FILLS'));
   assert.ok(root.querySelectorAll('text').some(n=>n.textContent==='2 / 2 WINDOWS PROCESSED · NOT FILLS'));
   assert.ok(root.querySelectorAll('p').some(n=>n.textContent.includes('Historical bid/ask values were not recorded')));

@@ -53,11 +53,7 @@ class AssessmentView {
     const operation = state.exchange?.startsWith('okx') && state.execution_cycle?.kind === 'execution_cycle' ? state.execution_cycle : null;
     if (operation) {
       root.attr('data-kind', 'execution-cycle');
-      root.append('p').attr('class', 'instrument-caption').text('EXPLICIT EXECUTION CYCLE');
-      root.append('p').attr('class', 'assessment-protection').text(`${operation.status} · ${operation.phase}`);
-      root.append('p').attr('class', 'muted').text(operation.message || 'Buy → confirm ownership → sell → reconcile → stop. Acceptance is not execution.');
       root.append('p').attr('class', 'assessment-protection').text(`Retained ${operation.base}: ${operation.residual ?? 'pending reconciliation'}`);
-      root.append('p').attr('class', 'muted').text('See finite-run evidence for exact orders and fees. No predictive signal, Jev assessment or profitability claim.');
       return;
     }
     if (['vwap-meta', 'fib-meta'].includes(state.settings.strategy)) {
@@ -77,6 +73,7 @@ class AssessmentView {
       root.append('p').attr('class', 'muted').text('Bot-managed protection only while running with valid data and permission. Stop/offline or expiry retains holdings; planned risk is not a guaranteed loss cap.');
       return;
     }
+    if (definition.scheduled && !state.program) return;
     const color = action => ({buy: 'var(--success)', sell: 'var(--danger)', hold: 'var(--muted)'}[action] || 'var(--accent)');
     const svg = root.append('svg').attr('viewBox', '0 0 360 214').attr('role', 'img').attr('class', 'assessment-instrument');
     const text = (x, y, value, cls = '', anchor = 'start') => svg.append('text').attr('x', x).attr('y', y).attr('class', cls).attr('text-anchor', anchor).text(value);
@@ -200,7 +197,6 @@ class AssessmentView {
       const execution = state.program?.execution;
       const latest = execution?.skip_evidence?.at(-1);
       if (latest) root.append('p').attr('class','assessment-protection muted').text(`Last skipped check: ${latest.message}${latest.price_check ? ` · Bid ${latest.price_check.bid}, ask ${latest.price_check.ask}, parent limit ${latest.price_check.parent_limit} · ${latest.price_check.market}.` : ' · Historical bid/ask values were not recorded.'}`);
-      root.append('p').attr('class','muted').text('Schedule completion does not mean full execution. Skipped or unfilled quantities are not retried automatically; unsold holdings remain owned.');
     }
     if (state.settings.strategy === 'htf') {
       const plan = state.htf?.position;

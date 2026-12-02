@@ -184,8 +184,9 @@
     const stale = !rows.length || rows.some(row => row.stale || !row.received || Date.now()/1000 < row.received || Date.now()/1000-row.received >= fees.max_age_seconds);
     const received = rows.filter(row => row.received).map(row => row.received);
     const observed = received.length ? `Oldest snapshot ${time(Math.min(...received))} · ` : '';
-    const text = fees?.estimated ? `${stale ? 'Planning fees unavailable; new orders blocked. ' : ''}${fees.note}` : observed + (stale ? 'Fees unavailable or stale; new orders blocked. Check selected markets and Kraken fee-query access.' : `valid for ${fees.max_age_seconds}s. Spread, slippage, funding and borrowing are separate.`);
+    const text = fees?.estimated ? (stale ? 'Planning fees unavailable; new orders blocked.' : `${observed}${fees.source || 'Estimated fees'}`) : observed + (stale ? 'Fees unavailable or stale; new orders blocked. Check selected markets and Kraken fee-query access.' : `valid for ${fees.max_age_seconds}s. Spread, slippage, funding and borrowing are separate.`);
     if ($('fees-status').textContent !== text) $('fees-status').textContent = text;
+    $('fees-status').title = fees?.note || '';
     $('fees-status').classList.toggle('warning', stale);
   }
   function updateChartHeading() {
@@ -229,7 +230,7 @@
     $('bot-market').textContent = botPair.symbol;
     $('bot-market-kind').textContent = state.settings.strategy === 'rebalance' ? 'ANCHOR MARKET' : 'BOT MARKET';
     $('bot-market').title = state.settings.strategy === 'rebalance' ? 'Show anchor chart; the configured basket controls which markets trade' : 'Show the bot’s configured market on the chart';
-    $('chart-context').textContent = state.settings.strategy === 'rebalance' ? 'Basket strategy · chart only' : chartPair.id === botPair.id ? 'Bot market' : `${MarketPicker.kindLabel(chartPair)} · chart only · bot: ${botPair.symbol}`;
+    $('chart-context').textContent = state.settings.strategy === 'rebalance' ? 'Basket strategy · chart only' : chartPair.id === botPair.id ? '' : `${MarketPicker.kindLabel(chartPair)} · chart only · bot: ${botPair.symbol}`;
     $('chart-context').title = chartPair.execution_reason || MarketPicker.kindLabel(chartPair);
     $('chart-context').classList.toggle('browsing', chartPair.id !== botPair.id);
     if (lastMarket !== chartPair.id) {
@@ -308,7 +309,7 @@
     updateFeeStatus();
     strategyReview.render(state, connected);
     const data = state.market_data;
-    $('market-data-status').textContent = native ? `OKX U.S. ${state.environment} execution: ${data?.status || 'unavailable'} · ${data?.books_ready || 0}/${data?.books_total || 0} native books5 snapshots fresh. No live/demo or venue fallback. ${data?.error || ''} Chart candles are separate from strategy history. Fibonacci is available only on Demo.` : hosted ? `Alpaca execution data: ${data?.status || 'unavailable'} · ${data?.books_ready || 0}/${data?.books_total || 0} books fresh. Crypto: US WebSocket with bounded REST fallback. Equities: IEX only (not consolidated NBBO), regular sessions and whole shares. ${state.market_session && !state.market_session.is_open ? 'Session closed; no equity orders. Elapsed schedule slots are skipped, not queued.' : ''} Passive crypto limits have no post-only guarantee; GTC cancellation requires Kairos online.` : state.settings.product === 'futures' ? 'Execution data: Futures REST (separate adapter).' : data?.books_total ? `Execution data · last engine check: public WS ${data.status}, ${data.books_ready}/${data.books_total} books fresh.${data.candle_minutes ? ` ${data.candle_minutes}m candles; last read ${data.last_candle_source || 'pending'}.` : ''} ${data.error || 'REST bootstrap/recovery enabled.'}` : 'Execution data: REST; public streams not active.';
+    $('market-data-status').textContent = native ? `OKX ${state.environment} · ${data?.status || 'unavailable'} · ${data?.books_ready || 0}/${data?.books_total || 0} fresh books5 snapshots. ${data?.error || ''}` : hosted ? `Alpaca · ${data?.status || 'unavailable'} · ${data?.books_ready || 0}/${data?.books_total || 0} fresh books. Equities: IEX only. Crypto limits are not post-only; GTC cancellation needs KAIROS online. ${state.market_session && !state.market_session.is_open ? 'Equity session closed; missed slots are skipped.' : ''} ${data?.error || ''}` : state.settings.product === 'futures' ? 'Execution data: Futures REST (separate adapter).' : data?.books_total ? `Execution data · last engine check: public WS ${data.status}, ${data.books_ready}/${data.books_total} books fresh.${data.candle_minutes ? ` ${data.candle_minutes}m candles; last read ${data.last_candle_source || 'pending'}.` : ''} ${data.error || 'REST bootstrap/recovery enabled.'}` : 'Execution data: REST; public streams not active.';
     $('market-data-status').classList.toggle('warning', state.settings.product !== 'futures' && !!data?.books_total && (data.books_ready < data.books_total || !!data.error));
     const decision = AssessmentView.matches(state.decision, state) ? state.decision : null;
     $('assessment-panel').dataset.strategy = state.settings.strategy;
@@ -317,28 +318,26 @@
     const liveOption = $('mode').querySelector('option[value="trading"]');
     if (liveOption) liveOption.disabled = !!definition.paper_only;
     $('assessment-label').textContent = rules ? 'Strategy signals' : 'Jev assessment';
-    $('assessment-kind').textContent = rules ? 'RULES' : 'MODEL';
-    $('assessment-disclaimer').textContent = scheduled ? 'Scheduled orders and rebalancing do not guarantee profit. Missed or unfilled slices are not caught up automatically.' : rules ? 'Rule-based signals are not evidence of profitability. Price bounds, liquidity and data failures can prevent exits; Stop pauses protection checks.' : 'Model weights and directional bias are not calibrated probabilities of profit. Historical moves are not forecasts.';
+    $('assessment-disclaimer').textContent = scheduled ? 'Missed slices are not retried.' : rules ? 'Exits are not guaranteed. Stop pauses protection.' : 'Confidence is not a probability of profit.';
     if (native && state.execution_cycle?.kind === 'execution_cycle') {
       const operation = state.execution_cycle;
       $('assessment-label').textContent = 'Execution diagnostic';
-      $('assessment-kind').textContent = 'FINITE';
-      $('assessment-disclaimer').textContent = 'Operational execution check only. An accepted or unfilled order is not a passed cycle. Dust remains owned and visible; no profitability claim.';
+      $('assessment-disclaimer').textContent = 'Order acceptance alone does not pass the cycle.';
       $('decision').textContent = state.running ? 'Running' : 'Stopped';
       $('decision').className = '';
       $('confidence').textContent = `${operation.status.replaceAll('_', ' ')} · ${operation.phase}`;
-      $('decision-context').textContent = operation.message || 'Confirmed ownership triggers the exit. Inspect finite-run evidence for actual execution.';
+      $('decision-context').textContent = operation.message || '';
       $('decision-market').textContent = `${operation.instrument} · settled in ${operation.spending_currency}`;
-      $('model-info').textContent = 'Finite authorization only · no model calls or automatic rearming';
+      $('model-info').textContent = '';
       $('decision-inputs').textContent = JSON.stringify(operation, null, 2);
     } else if (scheduled) {
       const program = state.program;
       $('decision').textContent = AssessmentView.programStatus(program, state.running);
       $('decision').className = '';
-      $('confidence').textContent = 'Deterministic rules · no model calls';
-      $('decision-context').textContent = program?.status === 'complete' && program.execution ? `Schedule ended: ${program.execution.orders.filled} orders with fills, ${program.execution.orders.partial} partial, ${program.execution.orders.working} unresolved. ${program.execution.guard_skipped_slots} skipped checks; ${program.execution.missed_windows} missed windows. Unsold holdings remain owned; no automatic retry.` : program?.message || 'No run started. Save settings, then Start with a pre-funded allocation.';
-      $('decision-market').textContent = state.settings.strategy === 'rebalance' ? `Basket: ${state.settings.rebalance_targets}` : `Program market: ${botPair.symbol}`;
-      $('model-info').textContent = program ? `${program.orders} orders · ${number(program.spent_including_fees)} ${quote} turnover ${hosted ? 'incl. planning fee reserves' : 'incl. fees'} · ${program.skipped_slots} missed slots${program.next_at ? ` · Next ${new Date(program.next_at*1000).toLocaleString()}` : ''}` : 'Schedules persist across restarts. A completed run never rearms automatically.';
+      $('confidence').textContent = '';
+      $('decision-context').textContent = program?.status === 'complete' && program.execution ? `Schedule ended: ${program.execution.orders.filled} orders with fills, ${program.execution.orders.partial} partial, ${program.execution.orders.working} unresolved. ${program.execution.guard_skipped_slots} skipped checks; ${program.execution.missed_windows} missed windows. Unsold holdings remain owned; no automatic retry.` : program?.message || 'No recorded schedule.';
+      $('decision-market').textContent = state.settings.strategy === 'rebalance' ? `Basket: ${state.settings.rebalance_targets}` : '';
+      $('model-info').textContent = program ? `${program.orders} orders · ${number(program.spent_including_fees)} ${quote} turnover ${hosted ? 'incl. planning fee reserves' : 'incl. fees'} · ${program.skipped_slots} missed slots${program.next_at ? ` · Next ${new Date(program.next_at*1000).toLocaleString()}` : ''}` : '';
       $('decision-inputs').textContent = JSON.stringify(program || {}, null, 2);
     } else if (decision) {
       $('decision').textContent = decisionLabel(decision);
@@ -359,7 +358,7 @@
     $('htf-review-status').textContent = state.htf_review ? `${state.htf_review.status} · Jev cadence ≥${state.htf_review.interval_seconds}s${state.htf_review.window_end ? ` · window ends ${new Date(state.htf_review.window_end * 1000).toLocaleTimeString()}` : ''}` : '';
     const summary = state.decision_summary;
     const run = state.execution_run;
-    $('signal-counts').textContent = run && summary ? `Run ${run.id.slice(0, 8)} · revision ${run.execution_revision} · ${summary.assessments} assessments: ${summary.actions.buy} buy / ${summary.actions.sell} sell / ${summary.actions.hold} hold. ${run.filled_orders} filled orders · trading fees ${Object.entries(run.paid_fees).map(([currency, value]) => `${money(value)} ${currency}`).join(', ') || '0'} · marked equity change ${native ? `${money(run.equity_change)} ${quote}` : `$${money(run.equity_change)}` }. Carried holdings affect equity; this is not realized strategy profit.${hosted ? ' Alpaca order/run fee attribution is unavailable; posted fees are account-wide in Portfolio.' : ''}` : 'A new run begins on Start. Earlier runs remain in Activity; assessments are not fills.';
+    $('signal-counts').textContent = run && summary ? `Run ${run.id.slice(0, 8)} · revision ${run.execution_revision} · ${summary.assessments} assessments: ${summary.actions.buy} buy / ${summary.actions.sell} sell / ${summary.actions.hold} hold. ${run.filled_orders} filled orders · trading fees ${Object.entries(run.paid_fees).map(([currency, value]) => `${money(value)} ${currency}`).join(', ') || '0'} · marked equity change ${native ? `${money(run.equity_change)} ${quote}` : `$${money(run.equity_change)}` }. Carried holdings affect equity; this is not realized strategy profit.${hosted ? ' Alpaca order/run fee attribution is unavailable; posted fees are account-wide in Portfolio.' : ''}` : 'No current run results.';
     $('hold-reasons').replaceChildren();
     for (const row of summary?.hold_reasons || []) {
       const li = document.createElement('li'); li.textContent = `${row.count} × ${row.reason}`; $('hold-reasons').append(li);
@@ -385,7 +384,7 @@
         $('margin-info').textContent = `Trading/opening fees ${money(ledger.fees)} USD · funding ${money(ledger.funding)} USD`;
       }
     } else {
-      $('portfolio-label').textContent = native ? `OKX ${state.environment} allocation in ${quote}; not total account assets. Pre-existing holdings stay unallocated; exact native balances and fees are retained.` : hosted ? `Alpaca hosted-paper bot allocation only, not full broker cash. ${state.broker_account ? '' : 'Awaiting Start validation; this does not fund or reset Alpaca.'}` : `${state.mode === 'trading' ? 'Live' : 'Paper'} bot allocation only; not your full Kraken account.`;
+      $('portfolio-label').textContent = native ? `OKX ${state.environment} bot allocation · ${quote}` : hosted ? `Alpaca paper bot allocation${state.broker_account ? '' : ' · awaiting account validation'}` : `Kraken ${state.mode === 'trading' ? 'live' : 'paper'} bot allocation`;
       for (const [asset, amount] of Object.entries(state.ledger?.balances || {})) if (Number(amount) !== 0) textRow($('holdings'), asset, native ? String(amount) : number(amount));
       const recovery = state.ledger?.recovery;
       if (recovery) textRow($('holdings'), `Protected reserve · ${state.settings.quote}`, money(recovery.reserved));
@@ -586,7 +585,7 @@
     updateFeeStatus();
     if (OKXOperations.enabled(state)) okx.buttons();
     const candleAge = Math.max(0, Date.now()/1000-candleReceived);
-    $('candle-status').textContent = candleError || (candleReceived ? `${candleSource ? candleSource + ' · ' : ''}${candleAge > 15 ? 'STALE · ' : ''}Candles refreshed ${candleAge.toFixed(0)}s ago · latest candle may be forming` : 'Loading candles…');
+    $('candle-status').textContent = candleError || (candleReceived ? `${candleSource ? candleSource + ' · ' : ''}${candleAge > 15 ? 'STALE · ' : ''}${candleAge.toFixed(0)}s ago · last candle may be open` : 'Loading candles…');
     marketPicker.updateFreshness();
     const spotTicker = OKXOperations.enabled(state) || ['xstocks', 'futures'].includes(chartPair?.kind) ? null : tickers[symbol()];
     const ticker = [spotTicker, marketPicker.ticker(chartPair?.id)].filter(Boolean).sort((a, b) => b.received-a.received)[0];
