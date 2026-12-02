@@ -9,6 +9,7 @@ from kairos import htf, scalping
 from kairos.domain import BPS, TERMINAL, ZERO, SafetyError, dec, floor
 from kairos.futures_client import UnsettledFutures, timestamp
 from kairos.htf_review import check_intent, intent_deadline
+from kairos.restart import StopRevoked
 
 
 def new_ledger(amount):
@@ -497,11 +498,11 @@ class FuturesDesk:
         program=None,
         close=False,
         review=None,
+        stop_scope=None,
     ):
         engine = self.engine
-        stop_generation = engine.stop_generation
-        if engine.shutting_down:
-            raise SafetyError("Service shutting down; Futures submission blocked")
+        scope = engine.stop_scope() if stop_scope is None else stop_scope
+        engine.check_stop_scope(scope)
         if self.settings["strategy"] == "scalp" and engine.mode != "dry-run":
             raise SafetyError("Bollinger scalping is paper-only")
         if (not engine.running and not close) or engine.orders(active=True):
@@ -562,8 +563,13 @@ class FuturesDesk:
             or (side == "sell" and price <= book.bids[0][0])
         ):
             raise SafetyError("Futures post-only price crosses the book")
-        if (not engine.running and not close) or engine.stop_generation != stop_generation:
-            raise SafetyError("Stopped before Futures order submission")
+
+        def before_send():
+            engine.check_stop_scope(scope)
+            if not engine.running and not close:
+                raise StopRevoked("Stopped before Futures order submission")
+
+        before_send()
         check_intent(engine, review)
         deadline = intent_deadline(
             min(time.time() + 5, program["deadline"] if program else time.time() + 5), review
@@ -607,6 +613,7 @@ class FuturesDesk:
                             timespec="milliseconds"
                         ),
                     },
+                    before_send=before_send,
                 )
                 status = result["sendStatus"]
                 # Only explicit documented rejections establish that no order was accepted.
@@ -632,6 +639,11 @@ class FuturesDesk:
                     raise SafetyError("Unrecognized Futures order outcome")
                 order["txid"], order["status"] = status["order_id"], "open"
                 engine.store.save_order(order)
+            except StopRevoked:
+                order["status"] = "canceled"
+                engine.store.save_order(order)
+                engine.event("order", order)
+                raise
             except Exception:
                 if order["status"] != "rejected":
                     order["status"] = "uncertain"

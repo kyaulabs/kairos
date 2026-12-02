@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import copy
 import hashlib
@@ -15,6 +16,7 @@ from kairos.clients import Kraken
 from kairos.domain import Pair, SafetyError, dec
 from kairos.futures import new_ledger
 from kairos.futures_client import FuturesTrading
+from kairos.restart import StopRevoked
 from kairos.retail import linear_perpetual
 from kairos.settings import DEFAULTS
 from kairos.store import Store
@@ -185,11 +187,13 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         client = FuturesTrading(
             session, "test-key", base64.b64encode(b"fixture-only").decode(), True
         )
-        await client.request("sendorder", {"processBefore": "2026-09-22T00:00:00+00:00"})
+        await client.request(
+            "sendorder", {"processBefore": "2026-09-22T00:00:00+00:00"}, before_send=lambda: None
+        )
         self.assertIn("%2B", session.calls[0][1]["data"])
         session.status = 503
         with self.assertRaisesRegex(SafetyError, "outcome may be unknown"):
-            await client.request("sendorder", {})
+            await client.request("sendorder", {}, before_send=lambda: None)
         self.assertEqual(len(session.calls), 2)
 
     async def test_fee_query_uses_structured_spot_json_and_matching_signature(self):
@@ -586,6 +590,37 @@ class FuturesTests(unittest.IsolatedAsyncioTestCase):
             await self.place()
         self.assertEqual(self.store.orders(), [])
         self.assertFalse(any(c.args[0] == "sendorder" for c in self.client.request.call_args_list))
+
+    async def test_stop_cancels_futures_intent_waiting_for_transport(self):
+        self.spot.allow_live = True
+        await self.engine.set_mode("trading", "ENABLE LIVE FUTURES")
+        session = self.client.session = FutureSession({"result": "success"})
+        entering = asyncio.Event()
+        fixture_request = self.client.request
+
+        async def request(method, params=None, **kwargs):
+            if method != "sendorder":
+                return await fixture_request(method, params, **kwargs)
+            entering.set()
+            return await FuturesTrading.request(self.client, method, params, **kwargs)
+
+        async def place():
+            async with self.engine.lock:
+                return await self.place()
+
+        self.client.request = request
+        async with self.client.lock:
+            child = asyncio.create_task(place())
+            await asyncio.wait_for(entering.wait(), 2)
+            stop = asyncio.create_task(self.engine.stop())
+            await asyncio.sleep(0)
+        with self.assertRaises(StopRevoked):
+            await child
+        await stop
+        self.assertEqual([o["status"] for o in self.store.orders()], ["canceled"])
+        self.assertEqual(session.calls, [])
+        await FuturesTrading.request(self.client, "cancelorder", {"order_id": "fixture"})
+        self.assertTrue(str(session.calls[0][0][1]).endswith("/cancelorder"))
 
     async def test_manual_reduce_requires_confirmation_and_can_exit_after_daily_loss(self):
         await self.place()

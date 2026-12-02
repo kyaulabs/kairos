@@ -52,7 +52,7 @@ async def preview(e, values):
     policy = demo_week.terms() if weekly else None
     async with e.lock:
         idle(e)
-        generation = e.stop_generation
+        scope = e.preview_scope()
         require_fibonacci(e.settings["strategy"])
         e.validate_capabilities(e.settings)
         if not meta_strategy.snapshot(e)["position"]:
@@ -127,7 +127,7 @@ async def preview(e, values):
             await e.client.wait_limit_reference(
                 market,
                 e.settings["stale_seconds"],
-                lambda: generation == e.stop_generation and not e.shutting_down,
+                lambda: e.preview_current(scope),
             )
         books = {market.id: await e.client.book(market) for market in selected}
         # A later book read can itself wait. Validate the entire captured cohort
@@ -168,7 +168,7 @@ async def preview(e, values):
                 "budget": str(budget / prices[market.quote]),
                 "fee_bps": str(fee),
             }
-        if generation != e.stop_generation or e.shutting_down:
+        if not e.preview_current(scope):
             raise SafetyError("Demo strategy preview revoked by Stop")
         proposal = {
             "id": uuid.uuid4().hex,
@@ -190,7 +190,7 @@ async def preview(e, values):
             "duration_seconds": duration,
             "created_at": e.clock(),
             "expires_at": e.clock() + 120,
-            "generation": generation,
+            **scope,
             "settings_id": e.settings_id(),
             "market_rules": fingerprint(e.client.instruments[pair.id]),
             "fee_bps": limits[pair.id]["fee_bps"],

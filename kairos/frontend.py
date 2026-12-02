@@ -1,5 +1,6 @@
 """Restartable dashboard gateway. Trading and financial stores belong to the worker."""
 
+import asyncio
 import hmac
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import web
 from dotenv import load_dotenv
+from yarl import URL
 
 from kairos import auth, diagnostics
 from kairos.asset_names import AssetNames
@@ -17,6 +19,7 @@ from kairos.preferences import Conflict, Preferences
 from kairos.restart import Control
 
 STATIC = Path(__file__).parent / "static"
+STREAMS_PER_USER = 2  # Keep capacity below the worker's shared listener ceiling.
 
 
 async def headers(request, response):
@@ -89,7 +92,8 @@ async def proxy(request):
     app = request.app
     stopping = request.method == "POST" and request.path == "/api/stop"
     body = await request.read()
-    if not app["login"].session(request):
+    session = app["login"].session(request)
+    if not session:
         return web.json_response({"error": "Sign in required"}, status=401)
     if request.method not in {"GET", "HEAD"}:
         authorize_write(request)
@@ -101,6 +105,23 @@ async def proxy(request):
                 raise web.HTTPBadRequest(text="Stop requires a JSON object") from None
             # Stop is durable even when the worker is absent or still reconciling.
             app["control"].revoke()
+    if request.path != "/api/events":
+        return await proxy_worker(request, body, stopping)
+    user = session["user"]
+    counts = app["stream_counts"]
+    if counts.get(user, 0) >= STREAMS_PER_USER:
+        raise web.HTTPTooManyRequests(text="Too many event streams for this account")
+    counts[user] = counts.get(user, 0) + 1
+    try:
+        return await proxy_worker(request, body, stopping)
+    finally:
+        counts[user] -= 1
+        if not counts[user]:
+            del counts[user]
+
+
+async def proxy_worker(request, body, stopping):
+    app = request.app
     forwarded = {
         key: request.headers[key]
         for key in ("Origin", "X-CSRF-Token", "Content-Type", "Accept", "Last-Event-ID")
@@ -109,7 +130,8 @@ async def proxy(request):
     try:
         async with app["session"].request(
             request.method,
-            "http://worker" + request.raw_path,
+            # Send the same path we authorized; do not normalize it into another route.
+            URL("http://worker" + request.raw_path, encoded=True),
             data=body or None,
             headers=forwarded,
             allow_redirects=False,
@@ -133,7 +155,7 @@ async def proxy(request):
                     },
                     status=202,
                 )
-            if request.path != "/api/events":
+            if request.path != "/api/events" or upstream.status != 200:
                 return web.Response(
                     body=await upstream.read(), status=upstream.status, headers=response_headers
                 )
@@ -144,8 +166,9 @@ async def proxy(request):
                 async for chunk in upstream.content.iter_any():
                     if not app["login"].session(request):
                         break  # Logout, expiry or key removal also cuts off an open event stream.
-                    await response.write(chunk)
-            except (ConnectionResetError, aiohttp.ClientError):
+                    async with asyncio.timeout(15):
+                        await response.write(chunk)
+            except (ConnectionResetError, aiohttp.ClientError, TimeoutError):
                 pass
             finally:
                 app["streams"].discard(upstream)
@@ -202,6 +225,7 @@ def create_app(directory=None, origin=None):
         app["asset_names"] = None
     app["socket"] = directory / "engine.sock"
     app["streams"] = set()
+    app["stream_counts"] = {}
     app.cleanup_ctx.append(lifecycle)
     app.on_shutdown.append(shutdown)
     app.on_response_prepare.append(headers)
@@ -224,6 +248,7 @@ def main():
         host="127.0.0.1",
         port=int(os.environ.get("PORT", "8000")),
         access_log=None,
+        handler_cancellation=True,
         print=lambda _: print(
             "Kairos dashboard gateway on loopback; trading worker is independent"
         ),

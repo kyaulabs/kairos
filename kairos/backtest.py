@@ -8,7 +8,6 @@ import argparse
 import asyncio
 import csv
 import hashlib
-import io
 import json
 import os
 import time
@@ -30,6 +29,9 @@ from kairos.store import Store
 
 ROOT = Path.home() / ".local/share/kairos-research"
 ARCHIVE = ROOT / "kraken-btc-eth-001/Kraken_OHLCVT_Full_2026Q2.zip"
+MAX_RECORD_BYTES = 4096
+MAX_MEMBER_BYTES = 1 << 30
+MAX_MEMBER_ROWS = 10_000_000  # More than 19 years of one-minute records per market.
 POLICIES = ("pullback-v1", "multibar-v2")
 SCENARIOS = {
     "base": {"path": "OLHC", "spread_bps": "2", "slippage_bps": "10", "participation": ".01"},
@@ -55,9 +57,19 @@ def archive_rows(archive, member, minutes, *, start=None, end=None):
     """Stream validated Kraken's seven-column OHLCVT format without extracting it."""
     history = CandleHistory(None, minutes, 1)
     previous = None
-    with archive.open(member) as raw, io.TextIOWrapper(raw, encoding="utf-8") as text:
-        for number, fields in enumerate(csv.reader(text), 1):
+    total = 0
+    with archive.open(member) as raw:
+        for number in range(1, MAX_MEMBER_ROWS + 2):
+            line = raw.readline(min(MAX_RECORD_BYTES, MAX_MEMBER_BYTES - total) + 1)
+            if not line:
+                break
+            total += len(line)
+            if total > MAX_MEMBER_BYTES or number > MAX_MEMBER_ROWS:
+                raise SafetyError(f"Archive member {member} exceeded its import limit")
+            if len(line) > MAX_RECORD_BYTES:
+                raise SafetyError(f"Archive member {member} row {number} exceeded its byte limit")
             try:
+                fields = next(csv.reader([line.decode("utf-8")], strict=True))
                 if len(fields) != 7:
                     raise ValueError("column count")
                 ts = int(fields[0])
@@ -70,7 +82,7 @@ def archive_rows(archive, member, minutes, *, start=None, end=None):
                 )
                 if ts % (minutes * 60) or previous is not None and ts <= previous:
                     raise ValueError("unordered or unaligned timestamp")
-            except (ValueError, SafetyError) as exc:
+            except (ValueError, csv.Error, SafetyError) as exc:
                 raise SafetyError(f"Invalid {member} row {number}: {exc}") from None
             previous = ts
             yield row

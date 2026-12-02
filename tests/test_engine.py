@@ -1,13 +1,18 @@
+import asyncio
+import tempfile
 import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from kairos import margin
+from kairos.clients import Kraken
 from kairos.domain import SafetyError, dec
+from kairos.restart import Control, StopRevoked
 from kairos.store import Store
 from tests.helpers import BTC, CROSS, ETH, book, fake_jev, fake_kraken, htf_baseline
 from tests.helpers import RuleEngine as Engine
+from tests.test_clients_web import Session
 
 
 class EngineTests(unittest.IsolatedAsyncioTestCase):
@@ -207,6 +212,56 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["timeinforce"], "GTD")
         self.assertEqual(payload["expiretm"], "+30")
         self.assertIn("post", payload["oflags"])
+
+    async def test_stop_during_mode_valuation_never_rearms(self):
+        self.kraken.allow_live = True
+        await self.engine.configure({**self.engine.settings, "live_budget": "100"})
+        self.engine.running = True
+        entered, resume = asyncio.Event(), asyncio.Event()
+        valuation = self.engine.valuation
+
+        async def preflight(*args, **kwargs):
+            entered.set()
+            await resume.wait()
+            return await valuation(*args, **kwargs)
+
+        with patch.object(self.engine, "valuation", preflight):
+            change = asyncio.create_task(self.engine.set_mode("trading", "ENABLE LIVE TRADING"))
+            await asyncio.wait_for(entered.wait(), 2)
+            stop = asyncio.create_task(self.engine.stop())
+            await asyncio.sleep(0)
+            resume.set()
+            with self.assertRaises(StopRevoked):
+                await change
+            await stop
+        self.assertFalse(self.engine.running)
+        await self.engine.tick()
+        self.kraken.add.assert_not_awaited()
+
+    async def test_durable_stop_cancels_spot_intent_waiting_for_transport(self):
+        await self.arm()
+        with tempfile.TemporaryDirectory() as folder:
+            control = self.engine.stop_control = Control(folder)
+            self.engine.stop_stamp = control.stamp()
+            session = Session({"error": [], "result": {"count": 1}})
+            transport = Kraken(session, self.store, "fixture", "Zml4dHVyZQ==", True)
+            entering = asyncio.Event()
+
+            async def add(*args, **kwargs):
+                entering.set()
+                return await transport.add(*args, **kwargs)
+
+            self.kraken.add.side_effect = add
+            async with transport.lock:
+                child = asyncio.create_task(self.buy(maker=True))
+                await asyncio.wait_for(entering.wait(), 2)
+                control.revoke()  # The transport must not wait for the worker's Stop watcher.
+            with self.assertRaises(StopRevoked):
+                await child
+            self.assertEqual([o["status"] for o in self.store.orders()], ["canceled"])
+            self.assertEqual(session.calls, [])
+            await transport.cancel("fixture-order")
+            self.assertTrue(session.calls[0][0][1].endswith("/CancelOrder"))
 
     async def test_uncertain_submit_is_persisted_and_never_retried(self):
         await self.arm()
