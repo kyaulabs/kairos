@@ -58,6 +58,7 @@ test('AI week opts in only for demo and displays its distinct inference terms', 
   assert.equal(calls[0].body.kind, 'strategy'); assert.equal(calls[0].body.ai_week, true);
   assert.equal(calls[0].body.duration_seconds, 604800); assert.equal(calls[0].body.allocation, '100');
   assert.deepEqual(JSON.parse(node('preview-data').textContent).ai_week, preview.ai_week);
+  assert.match(node('status').textContent, /OpenAI budget: \$2 for this run/);
   controller.render({...state, environment:'live', exchange:'okx'}, true);
   assert.equal(node('preview').disabled, true);
 });

@@ -15,7 +15,7 @@ class AccountView {
   async load() {
     if (this.busy) return;
     this.busy = true; this.source.disabled = this.refresh.disabled = true;
-    this.status.textContent = 'Loading read-only account snapshot…';
+    this.status.textContent = 'Loading snapshot…';
     try {
       const data = await this.request(`accounts/${encodeURIComponent(this.source.value)}`);
       if (data.source !== this.source.value || !Array.isArray(data.columns) || !Array.isArray(data.rows) || !Number.isFinite(data.received)) throw new Error('Invalid account snapshot');
@@ -28,7 +28,7 @@ class AccountView {
         fragment.append(row);
       }
       this.head.replaceChildren(head); this.body.replaceChildren(fragment); this.data = data;
-      this.status.textContent = `${data.title} · Snapshot ${new Date(data.received*1000).toLocaleString()} · ${data.rows.length ? `${data.rows.length} rows` : 'No records returned'}${data.truncated ? ' · PARTIAL: additional records not shown' : ''}. Manual refresh; server cache up to 30s.`;
+      this.status.textContent = `${data.title} · Snapshot ${new Date(data.received*1000).toLocaleString()} · ${data.rows.length ? `${data.rows.length} rows` : 'No records returned'}${data.truncated ? ' · PARTIAL: additional records not shown' : ''}`;
     } catch (error) {
       this.status.textContent = `${error.message}${this.data ? ` · Retaining older snapshot from ${new Date(this.data.received*1000).toLocaleString()}.` : ' · No account data loaded.'}`;
     } finally { this.busy = false; this.source.disabled = this.refresh.disabled = false; }

@@ -86,7 +86,7 @@ class SettingsHelp {
     if (field) {
       const initial = field.positive && Number(field.default) === 0 ? 'unconfigured; enter an explicit value' : field.type === 'boolean' ? (field.default ? 'On' : 'Off') : field.choices?.[field.default] ?? String(field.default);
       const bounds = field.min !== undefined ? `Allowed range: ${field.min}–${field.max}. ` : '';
-      paragraphs.push(`${bounds}Default: ${initial}. Defaults are starting values, not a profitability recommendation; strategy and portfolio checks can impose tighter limits.`);
+      paragraphs.push(`${bounds}Default: ${initial}.`);
     }
     return paragraphs;
   }
